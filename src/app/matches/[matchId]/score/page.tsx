@@ -1,14 +1,16 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type SVGProps } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Label } from "@/components/ui/label"
-import { RotateCcw, WifiOff, RefreshCw, Settings2 } from "lucide-react"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { RotateCcw, WifiOff, RefreshCw, Settings2, User, UserCheck, Trophy } from "lucide-react"
 import toast from "react-hot-toast"
 import { apiJson, isNetworkError } from "@/lib/api-client"
 import { offlineQueue, flushQueue } from "@/lib/offline-queue"
@@ -16,106 +18,320 @@ import { readLocal, writeLocal } from "@/lib/local-cache"
 import { useMatchStream } from "@/hooks/use-match-stream"
 import { formatOvers, formatStrikeRate } from "@/lib/cricket-engine/formatters"
 import { computeDisplayState } from "@/lib/cricket-engine/optimistic"
-import type { MatchState, InningsState, BallEventInput, BatterStat } from "@/lib/cricket-engine/types"
+import type { BallEventInput, InningsState, MatchState, WicketType } from "@/lib/cricket-engine/types"
 import { AnimatedNumber } from "@/components/animated-number"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 
-const WICKET_TYPES = ["BOWLED", "CAUGHT", "LBW", "RUN_OUT", "STUMPED", "HIT_WICKET"] as const
-const RUN_OPTIONS = [0, 1, 2, 3, 4, 6]
 const CACHE_KEY = (matchId: string) => `match:state:${matchId}`
+const REMEMBER_KEY = (clubId: string) => `bailsync:remembered:${clubId}`
+const RUN_OPTIONS = [0, 1, 2, 3, 4, 6]
+const WICKET_TYPES: WicketType[] = [
+  "BOWLED",
+  "CAUGHT",
+  "LBW",
+  "RUN_OUT",
+  "STUMPED",
+  "HIT_WICKET",
+  "RETIRED_HURT",
+  "RETIRED_OUT",
+]
 
-function selectedInnings(state: MatchState): InningsState | null {
+type PromptKind = "none" | "opening" | "nextBatsman" | "nextBowler"
+type ClubPlayer = { id: string; name: string; clubId: string }
+
+type DeliveryPayload = BallEventInput & {
+  matchId: string
+  inningsId: string
+  clientEventId: string
+}
+
+type BatterView = {
+  playerId: string
+  name: string
+  runs: number
+  balls: number
+  strikeRate: number
+  isOut: boolean
+  isOnStrike: boolean
+}
+
+function selectedInnings(state: MatchState | null): InningsState | null {
+  if (!state) return null
   if (state.currentInningsNumber === 1) return state.innings1
   if (state.currentInningsNumber === 2) return state.innings2
   if (state.currentInningsNumber === 3) return state.superOver1
   return state.superOver2
 }
 
-function useIsMobile() {
-  const [mobile, setMobile] = useState(false)
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    setMobile(window.innerWidth < 768)
-    const mq = window.matchMedia("(max-width: 767px)")
-    const onChange = (e: MediaQueryListEvent) => setMobile(e.matches)
-    mq.addEventListener("change", onChange)
-    return () => mq.removeEventListener("change", onChange)
-  }, [])
-  return mobile
+function batterView(
+  innings: InningsState | null,
+  playerId: string | null | undefined,
+  playerNames: Record<string, string> | undefined,
+  isOnStrike: boolean,
+): BatterView | null {
+  if (!innings || !playerId) return null
+  const existing = innings.batters.find((batter) => batter.playerId === playerId)
+  if (existing) {
+    return {
+      ...existing,
+      name: playerNames?.[existing.playerId] || existing.name || "Unknown player",
+    }
+  }
+  return {
+    playerId,
+    name: playerNames?.[playerId] ?? playerId,
+    runs: 0,
+    balls: 0,
+    strikeRate: 0,
+    isOut: false,
+    isOnStrike,
+  }
 }
 
-type WicketStep = "dismissal" | "incoming"
+function newClientEventId() {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID()
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function BatIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <path d="M15.8 2.7a4.6 4.6 0 0 1 6.5 6.5L11.6 19.9 4 12.3l11.8-9.6Z" />
+      <path d="m8.4 15.5-4.7 4.7" />
+      <path d="m5.1 12.9 6 6" />
+    </svg>
+  )
+}
+
+function isLegalDelivery(event: BallEventInput) {
+  return event.extraType !== "WIDE" && event.extraType !== "NO_BALL"
+}
+
+function deliveryLabel(event: BallEventInput) {
+  if (event.isWicket) return "W"
+  if (event.extraType === "WIDE") return `wd${event.extraRuns || 1}`
+  if (event.extraType === "NO_BALL") return `nb${event.extraRuns || 1}`
+  if (event.extraType === "BYE") return `b${event.runsScored + event.extraRuns}`
+  if (event.extraType === "LEG_BYE") return `lb${event.runsScored + event.extraRuns}`
+  if (event.extraType === "PENALTY") return `p${event.extraRuns}`
+  return String(event.runsScored)
+}
+
+function deliveryVariant(event: BallEventInput): "default" | "secondary" | "destructive" | "outline" {
+  if (event.isWicket) return "destructive"
+  if (event.runsScored >= 4 || event.extraRuns >= 4) return "secondary"
+  return "outline"
+}
+
+function readRemembered(clubId: string): string[] {
+  if (!clubId || typeof localStorage === "undefined") return []
+  try {
+    const value = JSON.parse(localStorage.getItem(REMEMBER_KEY(clubId)) ?? "[]")
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []
+  } catch {
+    return []
+  }
+}
+
+function rememberPlayers(clubId: string, playerIds: string[]) {
+  if (!clubId || typeof localStorage === "undefined") return
+  const merged = Array.from(new Set([...readRemembered(clubId), ...playerIds.filter(Boolean)]))
+  try {
+    localStorage.setItem(REMEMBER_KEY(clubId), JSON.stringify(merged))
+  } catch {}
+}
 
 export default function ScoringConsole() {
   const { matchId } = useParams<{ matchId: string }>()
-  const isMobile = useIsMobile()
   const stream = useMatchStream(matchId)
-  const [serverState, setServerState] = useState<MatchState | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
-  const [online, setOnline] = useState(typeof navigator !== "undefined" && navigator.onLine)
+
+  const [cachedState, setCachedState] = useState<MatchState | null>(null)
+  const [online, setOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true)
   const [pending, setPending] = useState(0)
   const [submitting, setSubmitting] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [adds, setAdds] = useState<BallEventInput[]>([])
+  const [adds, setAdds] = useState<DeliveryPayload[]>([])
   const [deletes, setDeletes] = useState<Set<number>>(new Set())
-  const seqRef = useRef(0)
   const [announcement, setAnnouncement] = useState("")
-  const [selectedBowlerId, setSelectedBowlerId] = useState<string>("")
-  const [wicketStep, setWicketStep] = useState<WicketStep | null>(null)
-  const [wicketType, setWicketType] = useState<(typeof WICKET_TYPES)[number]>("BOWLED")
-  const [dismissedPlayerId, setDismissedPlayerId] = useState("")
-  const [incomingBatterId, setIncomingBatterId] = useState("")
 
-  const inningsId = useMemo(() => {
-    if (!serverState) return ""
-    return serverState.currentInningsId ?? selectedInnings(serverState)?.inningsId ?? ""
-  }, [serverState])
+  const [promptKind, setPromptKind] = useState<PromptKind>("none")
+  const [selectedOpeningBatters, setSelectedOpeningBatters] = useState<string[]>([])
+  const [selectedOpeningBowler, setSelectedOpeningBowler] = useState("")
+  const [openingSelection, setOpeningSelection] = useState<{
+    strikerId: string
+    nonStrikerId: string
+    bowlerId: string
+  } | null>(null)
+  const [nextBatsmanId, setNextBatsmanId] = useState("")
+  const [nextBowlerId, setNextBowlerId] = useState("")
+  const [selectedWicketType, setSelectedWicketType] = useState<WicketType>("BOWLED")
+  const [pendingWicket, setPendingWicket] = useState<DeliveryPayload | null>(null)
+  const [pendingBowlerId, setPendingBowlerId] = useState<string | null>(null)
+
+  const nextSequenceRef = useRef(1)
+  const openingPromptRef = useRef("")
+  const overPromptRef = useRef("")
+
+  const serverState = stream.state ?? cachedState
+  const isLoading = !serverState && (stream.connecting || stream.reconnecting)
+
+  useEffect(() => {
+    let active = true
+    readLocal<MatchState>(CACHE_KEY(matchId))
+      .then((cached) => {
+        if (active && cached?.data) setCachedState(cached.data)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [matchId])
+
+  useEffect(() => {
+    if (!serverState) return
+    writeLocal(CACHE_KEY(matchId), serverState).catch(() => {})
+  }, [matchId, serverState])
+
+  useEffect(() => {
+    const goOnline = () => setOnline(true)
+    const goOffline = () => setOnline(false)
+    window.addEventListener("online", goOnline)
+    window.addEventListener("offline", goOffline)
+    return () => {
+      window.removeEventListener("online", goOnline)
+      window.removeEventListener("offline", goOffline)
+    }
+  }, [])
 
   const displayState = useMemo(
     () =>
       serverState
-        ? computeDisplayState(serverState, {
-            adds,
-            deletes,
-            matchConfig: serverState.matchConfig,
-          })
+        ? computeDisplayState(serverState, { adds, deletes, matchConfig: serverState.matchConfig })
         : null,
     [serverState, adds, deletes],
   )
 
   const innings = useMemo(() => (displayState ? selectedInnings(displayState) : null), [displayState])
-  const striker = innings?.batters.find((batter) => batter.isOnStrike)
-  const nonStriker = innings?.batters.find((batter) => batter.playerId === innings?.nonStrikerId)
-  const currentBowler = innings?.bowlers.find((bowler) => bowler.isCurrent)
-  const bowlingOptions = useMemo(() => {
-    if (!innings || !serverState) return []
-    return innings.bowlingXI.map((playerId) => ({
-      playerId,
-      name: serverState.playerNames[playerId] ?? "Unknown player",
-      stat: innings.bowlers.find((bowler) => bowler.playerId === playerId),
-    }))
-  }, [innings, serverState])
-  const bowler = currentBowler
-    ? { playerId: currentBowler.playerId, name: currentBowler.name }
-    : bowlingOptions.find((option) => option.playerId === selectedBowlerId)
-  const bench = innings?.batters.filter(
-    (batter) => !batter.isOut && batter.playerId !== striker?.playerId && batter.playerId !== nonStriker?.playerId,
-  ) ?? []
+  const inningsId = innings?.inningsId ?? serverState?.currentInningsId ?? ""
 
-  const refresh = useCallback(async () => {
-    try {
-      const data = await apiJson<MatchState>(`/api/matches/${matchId}/state`, { cache: "no-store" })
-      setServerState(data)
-      setLoadError(null)
-      await writeLocal(CACHE_KEY(matchId), data).catch(() => {})
-      return data
-    } catch (cause: any) {
-      if (!serverState) setLoadError(cause.message ?? "Unable to load the match")
-      return null
+  // The engine derives openers from playingXI order. Until the first delivery,
+  // use the user's selection as a local overlay so no dot ball is consumed.
+  const striker = batterView(
+    innings,
+    openingSelection?.strikerId ?? innings?.strikerId,
+    serverState?.playerNames,
+    true,
+  )
+  const nonStriker = batterView(
+    innings,
+    openingSelection?.nonStrikerId ?? innings?.nonStrikerId,
+    serverState?.playerNames,
+    false,
+  )
+  const currentBowler = innings?.bowlers.find((bowler) => bowler.isCurrent)
+  const effectiveBowlerId = pendingBowlerId ?? openingSelection?.bowlerId ?? currentBowler?.playerId ?? ""
+  const displayBowler = innings?.bowlers.find((bowler) => bowler.playerId === effectiveBowlerId)
+
+  const playerName = useCallback(
+    (playerId?: string | null) =>
+      playerId ? serverState?.playerNames[playerId] ?? "Unknown player" : "Unknown player",
+    [serverState?.playerNames],
+  )
+
+  const ballsPerOver = displayState?.matchConfig.ballsPerOver || 6
+  const pendingSequences = useMemo(() => new Set(adds.map((event) => event.sequenceNumber)), [adds])
+
+  const latestOverBalls = useMemo(() => {
+    if (!innings || innings.events.length === 0) return []
+    let legalInOver = innings.legalBalls % ballsPerOver
+    if (legalInOver === 0) legalInOver = ballsPerOver
+    const result: BallEventInput[] = []
+    for (let index = innings.events.length - 1; index >= 0; index -= 1) {
+      const event = innings.events[index]
+      result.unshift(event)
+      if (!isLegalDelivery(event)) continue
+      legalInOver -= 1
+      if (legalInOver <= 0) break
     }
-  }, [matchId, serverState])
+    return result
+  }, [innings, ballsPerOver])
+
+  const recentDeliveries = useMemo(() => {
+    if (!innings) return []
+    let legalBalls = 0
+    return innings.events
+      .map((event) => {
+        const label = `${Math.floor(legalBalls / ballsPerOver) + 1}.${(legalBalls % ballsPerOver) + 1}`
+        const outcome = event.isWicket
+          ? `${playerName(event.dismissedPlayerId)} out`
+          : event.commentaryText || `${playerName(event.strikerId)} · ${playerName(event.bowlerId)}`
+        const row = {
+          event,
+          label,
+          result: deliveryLabel(event),
+          outcome,
+          isPending: pendingSequences.has(event.sequenceNumber),
+        }
+        if (isLegalDelivery(event)) legalBalls += 1
+        return row
+      })
+      .reverse()
+      .slice(0, 6)
+  }, [innings, ballsPerOver, playerName, pendingSequences])
+
+  const battingClubId = innings?.battingClubId ?? ""
+  const bowlingClubId = innings?.bowlingClubId ?? ""
+
+  const battingClubPlayers = useMemo<ClubPlayer[]>(
+    () =>
+      (innings?.playingXI ?? []).map((id) => ({
+        id,
+        clubId: battingClubId,
+        name: serverState?.playerNames[id] ?? id,
+      })),
+    [innings?.playingXI, serverState?.playerNames, battingClubId],
+  )
+
+  const bowlingClubPlayers = useMemo<ClubPlayer[]>(
+    () =>
+      (innings?.bowlingXI ?? []).map((id) => ({
+        id,
+        clubId: bowlingClubId,
+        name: serverState?.playerNames[id] ?? id,
+      })),
+    [innings?.bowlingXI, serverState?.playerNames, bowlingClubId],
+  )
+
+  const availableBatsmen = useMemo(() => {
+    if (!innings) return []
+    return battingClubPlayers.filter((player) => {
+      if (player.id === striker?.playerId || player.id === nonStriker?.playerId) return false
+      const stat = innings.batters.find((batter) => batter.playerId === player.id)
+      return !stat?.isOut
+    })
+  }, [innings, battingClubPlayers, striker?.playerId, nonStriker?.playerId])
+
+  const availableBowlers = useMemo(() => {
+    if (!innings) return []
+    const candidates = bowlingClubPlayers.filter((player) => {
+      if (player.id === effectiveBowlerId) return false
+      const stat = innings.bowlers.find((bowler) => bowler.playerId === player.id)
+      return !stat?.atMaxOvers
+    })
+    const withoutPrevious = candidates.filter((player) => player.id !== innings.previousBowlerId)
+    return withoutPrevious.length > 0 ? withoutPrevious : candidates
+  }, [innings, bowlingClubPlayers, effectiveBowlerId])
+
+  const battingKey = battingClubPlayers.map((p) => p.id).join(",")
+  const bowlingKey = bowlingClubPlayers.map((p) => p.id).join(",")
 
   const updatePending = useCallback(async () => {
     const count = await offlineQueue.count(matchId, inningsId)
@@ -123,116 +339,167 @@ export default function ScoringConsole() {
   }, [matchId, inningsId])
 
   useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      const cached = await readLocal<MatchState>(CACHE_KEY(matchId))
-      if (!cancelled) {
-        if (cached?.data) setServerState(cached.data)
-        setIsLoading(false)
-      }
-      const fresh = await refresh()
-      if (!cancelled && fresh) setServerState(fresh)
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [matchId, refresh])
-
-  useEffect(() => {
-    if (stream.state) setServerState(stream.state)
-  }, [stream.state, matchId])
-
-  useEffect(() => {
-    if (!serverState) return
-    const inn = selectedInnings(serverState)
-    seqRef.current = (inn?.lastSequenceNumber ?? 0) + 1
-  }, [serverState])
-
-  useEffect(() => {
     updatePending()
   }, [updatePending])
 
   useEffect(() => {
-    if (!bowler && bowlingOptions.length > 0) setSelectedBowlerId(bowlingOptions[0].playerId)
-  }, [bowler, bowlingOptions])
+    const serverSeq = selectedInnings(serverState ?? stream.state ?? cachedState)?.lastSequenceNumber ?? 0
+    const localSeq = adds.reduce((max, event) => Math.max(max, event.sequenceNumber), 0)
+    nextSequenceRef.current = Math.max(serverSeq, localSeq) + 1
+  }, [serverState, stream.state, cachedState, adds])
 
-  const sync = async () => {
-    if (!inningsId) return
-    setSubmitting(true)
-    try {
-      const result = await flushQueue(matchId, inningsId)
-      await updatePending()
-      await refresh()
-      if (result.failed) {
-        toast.error("Some deliveries could not be synced")
-      } else {
-        toast.success(`${result.flushed} queued deliveries synced`)
-      }
-    } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to sync queued deliveries")
-    } finally {
-      setSubmitting(false)
-    }
-  }
+  // SSE is the source of truth: once a locally optimistic delivery appears in
+  // the streamed state, drop the optimistic copy.
+  useEffect(() => {
+    const streamed = selectedInnings(stream.state)
+    if (!streamed) return
+    const sequences = new Set(streamed.events.map((event) => event.sequenceNumber))
+    const clientEventIds = new Set(
+      streamed.events.map((event) => event.clientEventId).filter((id): id is string => Boolean(id)),
+    )
+    setAdds((prev) =>
+      prev.filter((event) => {
+        // Another scorer can commit a different event with the same client
+        // sequence, so an id-bearing optimistic event is removed only by id.
+        if (event.clientEventId) return !clientEventIds.has(event.clientEventId)
+        return !sequences.has(event.sequenceNumber)
+      }),
+    )
+    setDeletes((prev) => {
+      const next = new Set(prev)
+      for (const sequence of sequences) next.delete(sequence)
+      return next
+    })
+  }, [stream.state])
 
-  const postBall = async (event: BallEventInput): Promise<boolean> => {
-    if (!online) {
-      try {
-        await offlineQueue.add(event)
-        await updatePending()
-        toast.success("Delivery saved on this device and queued for sync")
-        setAnnouncement("Delivery saved offline and queued for sync")
-        return true
-      } catch {
-        toast.error("Connection lost and the delivery could not be stored on this device")
-        return false
-      }
+  useEffect(() => {
+    if (!battingClubId || !bowlingClubId || !battingKey || !bowlingKey) return
+    const rememberedBatters = readRemembered(battingClubId)
+    const rememberedBowler = readRemembered(bowlingClubId)
+
+    setSelectedOpeningBatters((prev) => {
+      if (prev.length === 2) return prev
+      const preferred = battingClubPlayers
+        .filter((player) => rememberedBatters.includes(player.id))
+        .map((player) => player.id)
+      const chosen = preferred.length >= 2 ? preferred.slice(0, 2) : battingClubPlayers.slice(0, 2).map((p) => p.id)
+      return chosen
+    })
+    setSelectedOpeningBowler((prev) => {
+      if (prev) return prev
+      const preferred = bowlingClubPlayers.find((player) => rememberedBowler.includes(player.id))
+      return preferred?.id ?? bowlingClubPlayers[0]?.id ?? ""
+    })
+  }, [battingClubId, bowlingClubId, battingKey, bowlingKey, battingClubPlayers, bowlingClubPlayers])
+
+  const inningsKey = innings ? `${innings.inningsId}:${innings.inningsNumber}` : ""
+
+  useEffect(() => {
+    setOpeningSelection(null)
+  }, [inningsKey])
+
+  useEffect(() => {
+    if (!innings || !inningsKey || openingPromptRef.current === inningsKey) return
+    if (innings.lastSequenceNumber === 0) {
+      openingPromptRef.current = inningsKey
+      setPromptKind("opening")
+      setAnnouncement("Choose the opening batters and bowler")
     }
-    try {
-      await apiJson(`/api/matches/${matchId}/innings/${inningsId}/balls`, {
-        method: "POST",
-        body: [event],
-      })
-      setAdds((prev) => prev.filter((e) => e.sequenceNumber !== event.sequenceNumber))
-      await refresh()
-      toast.success("Delivery recorded")
-      const updatedInnings = displayState ? selectedInnings(displayState) : null
-      setAnnouncement(
-        updatedInnings
-          ? `Delivery recorded. Score ${updatedInnings.totalRuns} for ${updatedInnings.wickets} after ${updatedInnings.overs} overs`
-          : "Delivery recorded",
-      )
-      return true
-    } catch (cause: any) {
-      if (isNetworkError(cause)) {
+  }, [innings, inningsKey])
+
+  useEffect(() => {
+    if (openingSelection && innings && innings.lastSequenceNumber > 0) setOpeningSelection(null)
+  }, [openingSelection, innings?.lastSequenceNumber])
+
+  useEffect(() => {
+    if (!innings || !displayState || innings.isCompleted || !inningsKey) return
+    const ballsPerOver = displayState.matchConfig.ballsPerOver || 6
+    if (innings.legalBalls <= 0 || innings.legalBalls % ballsPerOver !== 0) return
+    const overKey = `${inningsKey}:${Math.floor(innings.legalBalls / ballsPerOver)}`
+    if (overPromptRef.current === overKey) return
+    overPromptRef.current = overKey
+    setPromptKind("nextBowler")
+    setNextBowlerId(availableBowlers[0]?.id ?? "")
+    setAnnouncement("Over complete — choose the next bowler")
+  }, [innings, inningsKey, displayState, availableBowlers])
+
+  useEffect(() => {
+    if (pendingBowlerId && currentBowler?.playerId === pendingBowlerId) setPendingBowlerId(null)
+  }, [pendingBowlerId, currentBowler?.playerId])
+
+  const revertOptimistic = useCallback(
+    (event: DeliveryPayload) => {
+      setAdds((prev) => prev.filter((item) => item.clientEventId !== event.clientEventId))
+      if (pendingWicket?.clientEventId === event.clientEventId) {
+        setPendingWicket(null)
+        setPromptKind("none")
+      }
+    },
+    [pendingWicket],
+  )
+
+  const postDelivery = useCallback(
+    async (event: DeliveryPayload) => {
+      if (!online) {
         try {
           await offlineQueue.add(event)
           await updatePending()
+          // Keep the optimistic delivery visible until its SSE frame arrives.
+          // A queued ball should appear immediately even while offline.
           toast.error("Connection lost. Delivery saved locally for sync")
-          setAnnouncement("Connection lost. Delivery saved locally for sync")
-          return true
+          setAnnouncement("Delivery saved locally for sync")
+          return
         } catch {
+          revertOptimistic(event)
           toast.error("Connection lost and the delivery could not be stored on this device")
-          return false
+          return
         }
       }
-      toast.error(cause.message ?? "Unable to record this delivery")
-      return false
-    }
-  }
+
+      try {
+        await apiJson(`/api/matches/${matchId}/innings/${inningsId}/balls`, {
+          method: "POST",
+          body: [event],
+        })
+        // Keep the optimistic delivery visible. The SSE `state` frame published
+        // by the API is the only thing that may remove it, so a fast response
+        // can never make the score flicker backwards. No success toast: the
+        // scoreboard itself is the confirmation.
+        setAnnouncement("Delivery recorded")
+      } catch (cause: any) {
+        revertOptimistic(event)
+        if (isNetworkError(cause)) {
+          try {
+            await offlineQueue.add(event)
+            await updatePending()
+            toast.error("Connection lost. Delivery saved locally for sync")
+            setAnnouncement("Delivery saved locally for sync")
+            return
+          } catch {
+            toast.error("Connection lost and the delivery could not be stored on this device")
+            return
+          }
+        }
+        toast.error(cause.message ?? "Unable to record this delivery")
+      }
+    },
+    [matchId, inningsId, online, updatePending, revertOptimistic],
+  )
 
   const recordDelivery = useCallback(
     (payload: Partial<Omit<BallEventInput, "sequenceNumber">>) => {
-      if (!innings || !inningsId) return
-      if (!striker || !nonStriker || !bowler) {
-        toast.error("Select two batters and a bowler before recording a delivery")
+      if (!inningsId || !striker || !nonStriker || !effectiveBowlerId) {
+        toast.error("Select the openers and a bowler before recording a delivery")
         return
       }
-      const event: BallEventInput = {
-        sequenceNumber: seqRef.current++,
+      const event: DeliveryPayload = {
+        sequenceNumber: nextSequenceRef.current++,
+        matchId,
+        inningsId,
+        clientEventId: newClientEventId(),
         strikerId: striker.playerId,
         nonStrikerId: nonStriker.playerId,
-        bowlerId: bowler.playerId,
+        bowlerId: effectiveBowlerId,
         runsScored: payload.runsScored ?? 0,
         extraType: payload.extraType ?? "NONE",
         extraRuns: payload.extraRuns ?? 0,
@@ -244,318 +511,298 @@ export default function ScoringConsole() {
         commentaryText: payload.commentaryText,
       }
       setAdds((prev) => [...prev, event])
-      postBall(event)
+      postDelivery(event)
     },
-    [innings, inningsId, striker, nonStriker, bowler, postBall],
+    [inningsId, striker, nonStriker, effectiveBowlerId, matchId, postDelivery],
   )
 
-  const undo = async () => {
+  const sync = async () => {
     if (!inningsId) return
     setSubmitting(true)
     try {
-      if (adds.length > 0) {
-        setAdds((prev) => prev.slice(0, -1))
-        toast.success("Delivery removed")
+      const result = await flushQueue(matchId, inningsId)
+      await updatePending()
+      if (result.failed) {
+        toast.error("Some deliveries could not be synced")
       } else {
-        const lastSeq = innings?.lastSequenceNumber
-        if (lastSeq == null) {
-          toast.error("No delivery to undo")
-          return
-        }
-        setDeletes((prev) => new Set(prev).add(lastSeq))
-        await apiJson(`/api/matches/${matchId}/innings/${inningsId}/balls/last`, { method: "DELETE" })
-        setDeletes((prev) => {
-          const next = new Set(prev)
-          next.delete(lastSeq)
-          return next
-        })
-        await refresh()
-        toast.success("Last delivery undone")
+        setAnnouncement(`${result.flushed} queued deliveries synced`)
       }
     } catch (cause: any) {
-      setDeletes((prev) => {
-        const next = new Set(prev)
-        next.delete(innings?.lastSequenceNumber ?? -1)
-        return next
-      })
+      toast.error(cause.message ?? "Unable to sync queued deliveries")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const undo = async () => {
+    setSubmitting(true)
+    let deletedSequence: number | undefined
+    try {
+      if (adds.length > 0) {
+        const last = adds[adds.length - 1]
+        setAdds((prev) => prev.filter((event) => event.clientEventId !== last.clientEventId))
+        if (pendingWicket?.clientEventId === last.clientEventId) setPendingWicket(null)
+        setAnnouncement("Delivery removed")
+        return
+      }
+      deletedSequence = selectedInnings(stream.state ?? cachedState)?.lastSequenceNumber
+      if (deletedSequence == null) {
+        toast.error("No delivery to undo")
+        return
+      }
+      setDeletes((prev) => new Set(prev).add(deletedSequence!))
+      await apiJson(`/api/matches/${matchId}/innings/${inningsId}/balls/last`, { method: "DELETE" })
+      setAnnouncement("Last delivery undone")
+    } catch (cause: any) {
+      if (deletedSequence != null) {
+        setDeletes((prev) => {
+          const next = new Set(prev)
+          next.delete(deletedSequence!)
+          return next
+        })
+      }
       toast.error(cause.message ?? "Unable to undo")
     } finally {
       setSubmitting(false)
     }
   }
 
-  // ---- Wicket flow: dismissal + dismissed batter first, incoming batter after ----
-
-  const openWicket = () => {
-    setWicketType("BOWLED")
-    setDismissedPlayerId(striker?.playerId ?? nonStriker?.playerId ?? "")
-    setIncomingBatterId(bench[0]?.playerId ?? "")
-    setWicketStep("dismissal")
+  const confirmOpening = () => {
+    const [firstBatter, secondBatter] = selectedOpeningBatters
+    if (!firstBatter || !secondBatter || firstBatter === secondBatter || !selectedOpeningBowler) {
+      toast.error("Pick two different opening batters and the opening bowler")
+      return
+    }
+    rememberPlayers(battingClubId, [firstBatter, secondBatter])
+    rememberPlayers(bowlingClubId, [selectedOpeningBowler])
+    setOpeningSelection({
+      strikerId: firstBatter,
+      nonStrikerId: secondBatter,
+      bowlerId: selectedOpeningBowler,
+    })
+    setPromptKind("none")
+    setAnnouncement("Openers ready — record the first delivery")
   }
 
-  const confirmDismissal = () => {
-    if (!dismissedPlayerId) return
-    const event: BallEventInput = {
-      sequenceNumber: seqRef.current++,
-      strikerId: striker?.playerId ?? "",
-      nonStrikerId: nonStriker?.playerId ?? "",
-      bowlerId: bowler?.playerId ?? "",
+  const openWicket = () => {
+    if (!striker || !nonStriker || !effectiveBowlerId || !inningsId) return
+    const event: DeliveryPayload = {
+      sequenceNumber: nextSequenceRef.current++,
+      matchId,
+      inningsId,
+      clientEventId: newClientEventId(),
+      strikerId: striker.playerId,
+      nonStrikerId: nonStriker.playerId,
+      bowlerId: effectiveBowlerId,
       runsScored: 0,
       extraType: "NONE",
       extraRuns: 0,
       isWicket: true,
-      wicketType,
-      dismissedPlayerId,
+      wicketType: selectedWicketType,
+      dismissedPlayerId: striker.playerId,
       incomingBatterId: undefined,
+      commentaryText: "Wicket",
     }
+    setPendingWicket(event)
     setAdds((prev) => [...prev, event])
-    setWicketStep("incoming")
+    setNextBatsmanId(availableBatsmen[0]?.id ?? "")
+    setPromptKind("nextBatsman")
+    setAnnouncement("Wicket — choose the next batsman")
   }
 
-  const confirmIncoming = () => {
-    if (!incomingBatterId) return
-    const last = adds[adds.length - 1]
-    if (!last) return
-    const completed = { ...last, incomingBatterId }
-    setAdds((prev) => {
-      const copy = [...prev]
-      copy[copy.length - 1] = completed
-      return copy
-    })
-    postBall(completed)
-    setWicketStep(null)
+  const confirmNextBatsman = () => {
+    if (!nextBatsmanId || !pendingWicket) return
+    const completed: DeliveryPayload = {
+      ...pendingWicket,
+      incomingBatterId: nextBatsmanId,
+      wicketType: selectedWicketType,
+    }
+    setAdds((prev) =>
+      prev.map((event) => (event.clientEventId === completed.clientEventId ? completed : event)),
+    )
+    rememberPlayers(battingClubId, [nextBatsmanId])
+    setPendingWicket(null)
+    setPromptKind("none")
+    setNextBatsmanId("")
+    postDelivery(completed)
+    setAnnouncement("New batsman at the crease")
   }
 
   const cancelWicket = () => {
-    // If the user backs out after recording the dismissal but before picking
-    // the incoming batter, drop the incomplete optimistic wicket.
-    if (wicketStep === "incoming" && adds.length) {
-      setAdds((prev) => prev.slice(0, -1))
-    }
-    setWicketStep(null)
+    if (pendingWicket) setAdds((prev) => prev.filter((e) => e.clientEventId !== pendingWicket.clientEventId))
+    setPendingWicket(null)
+    setPromptKind("none")
+    setNextBatsmanId("")
   }
 
-  const wicketDialogContent = wicketStep === "dismissal" ? (
-    <>
-      <DialogHeader>
-        <DialogTitle>Record wicket</DialogTitle>
-        <DialogDescription>Choose the dismissal type and the batter who is out.</DialogDescription>
-      </DialogHeader>
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="grid gap-2 text-sm font-medium">
-          <Label id="wicket-type-label" htmlFor="wicket-type-trigger">Dismissal</Label>
-          <Select
-            value={wicketType}
-            onValueChange={(value) => setWicketType(value as (typeof WICKET_TYPES)[number])}
-          >
-            <SelectTrigger id="wicket-type-trigger" aria-labelledby="wicket-type-label">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {WICKET_TYPES.map((type) => (
-                  <SelectItem key={type} value={type}>
-                    {type.replaceAll("_", " ")}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="grid gap-2 text-sm font-medium">
-          <Label id="batter-out-label" htmlFor="batter-out-trigger">Batter out</Label>
-          <Select value={dismissedPlayerId} onValueChange={setDismissedPlayerId}>
-            <SelectTrigger id="batter-out-trigger" aria-labelledby="batter-out-label">
-              <SelectValue placeholder="Select batter" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {[striker, nonStriker].filter(Boolean).map((batter) => (
-                  <SelectItem key={batter!.playerId} value={batter!.playerId}>
-                    {batter!.name}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex h-full items-end"></div>
-      </div>
-      <DialogFooter>
-        <Button variant="outline" onClick={cancelWicket}>
-          Cancel
-        </Button>
-        <Button onClick={confirmDismissal} disabled={submitting || !dismissedPlayerId}>
-          Confirm wicket
-        </Button>
-      </DialogFooter>
-    </>
-  ) : (
-    <>
-      <DialogHeader>
-        <DialogTitle>Incoming batter</DialogTitle>
-        <DialogDescription>Choose the batter coming in at the fall of the wicket.</DialogDescription>
-      </DialogHeader>
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="grid gap-2 text-sm font-medium">
-          <Label id="incoming-batter-label" htmlFor="incoming-batter-trigger">Incoming batter</Label>
-          <Select value={incomingBatterId} onValueChange={setIncomingBatterId}>
-            <SelectTrigger id="incoming-batter-trigger" aria-labelledby="incoming-batter-label">
-              <SelectValue placeholder="Select batter" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {bench.map((batter) => (
-                  <SelectItem key={batter.playerId} value={batter.playerId}>
-                    {batter.name}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="flex h-full items-end"></div>
-      </div>
-      <DialogFooter>
-        <Button variant="outline" onClick={cancelWicket}>
-          Cancel
-        </Button>
-        <Button onClick={confirmIncoming} disabled={submitting || !incomingBatterId}>
-          Confirm batter
-        </Button>
-      </DialogFooter>
-    </>
+  const confirmNextBowler = () => {
+    if (!nextBowlerId) return
+    rememberPlayers(bowlingClubId, [nextBowlerId])
+    setPendingBowlerId(nextBowlerId)
+    setPromptKind("none")
+    setNextBowlerId("")
+    setAnnouncement("New bowler — next delivery")
+  }
+
+  const playerSelect = (
+    label: string,
+    value: string,
+    players: ClubPlayer[],
+    onChange: (value: string) => void,
+    placeholder: string,
+  ) => (
+    <Field>
+      <FieldLabel>{label}</FieldLabel>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger>
+          <SelectValue placeholder={placeholder} />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            {players.map((player) => (
+              <SelectItem key={player.id} value={player.id}>
+                {player.name}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    </Field>
   )
 
-  const renderWicketDialog = () => {
-    if (wicketStep === null) return null
-    const shared = (children: React.ReactNode) => (
-      <div className="rounded-xl border bg-muted/30 p-4 sm:p-5">{children}</div>
-    )
-    if (isMobile) {
+  const renderPrompt = () => {
+    if (promptKind === "none") return null
+
+    if (promptKind === "opening") {
       return (
-        <Sheet open={wicketStep !== null}>
-          <SheetContent className="sm:max-w-md">
-            <SheetHeader>
-              <SheetTitle>
-                {wicketStep === "dismissal" ? "Record wicket" : "Incoming batter"}
-              </SheetTitle>
-              <SheetDescription>
-                {wicketStep === "dismissal"
-                  ? "Choose the dismissal type and the batter who is out."
-                  : "Choose the batter coming in at the fall of the wicket."}
-              </SheetDescription>
-            </SheetHeader>
-            {wicketStep === "dismissal" ? (
-              <>
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <div className="grid gap-2 text-sm font-medium">
-                    <Label htmlFor="wicket-type-trigger-mobile">Dismissal</Label>
-                    <Select
-                      value={wicketType}
-                      onValueChange={(value) => setWicketType(value as (typeof WICKET_TYPES)[number])}
-                    >
-                      <SelectTrigger id="wicket-type-trigger-mobile">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {WICKET_TYPES.map((type) => (
-                            <SelectItem key={type} value={type}>
-                              {type.replaceAll("_", " ")}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-2 text-sm font-medium">
-                    <Label htmlFor="batter-out-trigger-mobile">Batter out</Label>
-                    <Select value={dismissedPlayerId} onValueChange={setDismissedPlayerId}>
-                      <SelectTrigger id="batter-out-trigger-mobile">
-                        <SelectValue placeholder="Select batter" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {[striker, nonStriker].filter(Boolean).map((batter) => (
-                            <SelectItem key={batter!.playerId} value={batter!.playerId}>
-                              {batter!.name}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <SheetFooter>
-                  <Button variant="outline" onClick={cancelWicket}>
-                    Cancel
-                  </Button>
-                  <Button onClick={confirmDismissal} disabled={submitting || !dismissedPlayerId}>
-                    Confirm wicket
-                  </Button>
-                </SheetFooter>
-              </>
-            ) : (
-              <>
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <div className="grid gap-2 text-sm font-medium">
-                    <Label htmlFor="incoming-batter-trigger-mobile">Incoming batter</Label>
-                    <Select value={incomingBatterId} onValueChange={setIncomingBatterId}>
-                      <SelectTrigger id="incoming-batter-trigger-mobile">
-                        <SelectValue placeholder="Select batter" />
-                      </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {bench.map((batter) => (
-                              <SelectItem key={batter.playerId} value={batter.playerId}>
-                                {batter.name}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <SheetFooter>
-                  <Button variant="outline" onClick={cancelWicket}>
-                    Cancel
-                  </Button>
-                  <Button onClick={confirmIncoming} disabled={submitting || !incomingBatterId}>
-                    Confirm batter
-                  </Button>
-                </SheetFooter>
-              </>
-            )}
-          </SheetContent>
-        </Sheet>
+        <Alert className="border-primary/30 bg-primary/5">
+          <Trophy />
+          <AlertTitle>Open the innings</AlertTitle>
+          <AlertDescription className="grid gap-4">
+            <FieldGroup className="grid gap-3 sm:grid-cols-3">
+              {playerSelect(
+                "Opening batter 1",
+                selectedOpeningBatters[0] ?? "",
+                battingClubPlayers.filter((player) => player.id !== selectedOpeningBatters[1]),
+                (value) => setSelectedOpeningBatters([value, selectedOpeningBatters[1] ?? ""]),
+                "Select batter",
+              )}
+              {playerSelect(
+                "Opening batter 2",
+                selectedOpeningBatters[1] ?? "",
+                battingClubPlayers.filter((player) => player.id !== selectedOpeningBatters[0]),
+                (value) => setSelectedOpeningBatters([selectedOpeningBatters[0] ?? "", value]),
+                "Select batter",
+              )}
+              {playerSelect(
+                "Opening bowler",
+                selectedOpeningBowler,
+                bowlingClubPlayers,
+                setSelectedOpeningBowler,
+                "Select bowler",
+              )}
+            </FieldGroup>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setPromptKind("none")}>
+                Cancel
+              </Button>
+              <Button
+                onClick={confirmOpening}
+                disabled={
+                  selectedOpeningBatters.length !== 2 ||
+                  selectedOpeningBatters[0] === selectedOpeningBatters[1] ||
+                  !selectedOpeningBowler ||
+                  submitting
+                }
+              >
+                Start innings
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
       )
     }
+
+    if (promptKind === "nextBatsman") {
+      return (
+        <Alert className="border-primary/30 bg-primary/5">
+          <User />
+          <AlertTitle>Next batsman</AlertTitle>
+          <AlertDescription className="grid gap-4">
+            <FieldGroup className="grid gap-3 sm:grid-cols-2">
+              {playerSelect("Next batsman", nextBatsmanId, availableBatsmen, setNextBatsmanId, "Select batsman")}
+              <Field>
+                <FieldLabel>Wicket type</FieldLabel>
+                <Select
+                  value={selectedWicketType}
+                  onValueChange={(value) => setSelectedWicketType(value as WicketType)}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {WICKET_TYPES.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {type.replaceAll("_", " ")}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            </FieldGroup>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={cancelWicket}>
+                Cancel
+              </Button>
+              <Button onClick={confirmNextBatsman} disabled={!nextBatsmanId || submitting}>
+                Confirm batsman
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )
+    }
+
     return (
-      <Dialog open={wicketStep !== null}>
-        <DialogContent>{shared(wicketDialogContent)}</DialogContent>
-      </Dialog>
+      <Alert className="border-primary/30 bg-primary/5">
+        <UserCheck />
+        <AlertTitle>Next bowler</AlertTitle>
+        <AlertDescription className="grid gap-4">
+          {playerSelect("Next bowler", nextBowlerId, availableBowlers, setNextBowlerId, "Select bowler")}
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => setPromptKind("none")}>
+              Cancel
+            </Button>
+            <Button onClick={confirmNextBowler} disabled={!nextBowlerId || submitting}>
+              Confirm bowler
+            </Button>
+          </div>
+        </AlertDescription>
+      </Alert>
     )
   }
 
-  if (isLoading && !serverState) {
+  if (isLoading) {
     return (
-      <div className="mx-auto w-full max-w-7xl px-4 py-10">
-        <div className="grid lg:grid-cols-[minmax(320px,380px)_minmax(0,1fr)] gap-5">
-          <div className="grid gap-3 lg:grid-cols-1">
-            <Card className="h-48"><CardContent className="p-4"><Skeleton className="h-20 mb-2" /><Skeleton className="h-12" /></CardContent></Card>
-            <Card className="h-48"><CardContent className="p-4"><Skeleton className="h-20 mb-2" /><Skeleton className="h-12" /></CardContent></Card>
-            <Card className="h-60"><CardContent className="p-4"><Skeleton className="h-16 mb-2" /><Skeleton className="h-10" /></CardContent></Card>
-          </div>
-          <Card className="overflow-hidden h-[560px]">
-            <CardContent className="p-4 sm:p-6 h-full flex flex-col gap-4">
-              <Skeleton className="h-8 w-3/4" /><Skeleton className="h-6 w-1/2" />
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-3 md:grid-cols-6 h-full">
+      <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-6 lg:py-8">
+        <div className="grid gap-4 lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)]">
+          <Card className="overflow-hidden lg:col-span-2">
+            <CardContent className="grid gap-4 p-4 sm:p-6">
+              <Skeleton className="h-8 w-40" />
+              <Skeleton className="h-12 w-32" />
+              <div className="grid grid-cols-6 gap-1.5 sm:gap-3">
                 {[0, 1, 2, 3, 4, 5].map((i) => (
-                  <Skeleton key={i} className="h-24" />
+                  <Skeleton key={i} className="h-16 sm:h-20" />
                 ))}
               </div>
-              <Skeleton className="h-14 w-full" />
+            </CardContent>
+          </Card>
+          <Card className="h-72 overflow-hidden lg:col-span-2">
+            <CardContent className="p-4 sm:p-6">
+              <Skeleton className="h-8 w-40" />
+              <Skeleton className="mt-3 h-40 w-full" />
             </CardContent>
           </Card>
         </div>
@@ -563,14 +810,14 @@ export default function ScoringConsole() {
     )
   }
 
-  if (!displayState || loadError) {
+  if (!serverState || (stream.reconnecting && !stream.connected)) {
     return (
       <div className="mx-auto w-full max-w-3xl px-4 py-10">
-        <div className="Alert">
-          <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4">
-            <h3 className="font-semibold text-destructive">{loadError ? "Match unavailable" : "Loading scoring console…"}</h3>
-            {loadError && <p className="mt-1 text-sm text-destructive">{loadError}</p>}
-          </div>
+        <div className="rounded-lg border border-destructive/50 bg-destructive/10 p-4">
+          <h3 className="font-semibold text-destructive">Live scoring is disconnected</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Reconnecting to the live score stream. Your queued deliveries are safe on this device.
+          </p>
         </div>
       </div>
     )
@@ -581,13 +828,11 @@ export default function ScoringConsole() {
       <div className="mx-auto w-full max-w-2xl px-4 py-10">
         <Card>
           <CardHeader>
-            <div className="flex size-11 items-center justify-center rounded-full bg-muted">
+            <div className="mb-3 flex size-11 items-center justify-center rounded-full bg-muted">
               <Settings2 />
             </div>
             <CardTitle>Set up the match before scoring</CardTitle>
-            <CardDescription>
-              Select both playing XIs, record the toss, and start the first innings.
-            </CardDescription>
+            <CardDescription>Record the toss and match rules to start scoring.</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4 sm:flex-row">
             <Button asChild>
@@ -602,22 +847,18 @@ export default function ScoringConsole() {
     )
   }
 
+  const canScore = !submitting && Boolean(striker && nonStriker && effectiveBowlerId)
+
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:py-8">
+    <div className="mx-auto w-full max-w-7xl px-4 py-6 max-[374px]:px-1 sm:px-6 lg:py-8">
       <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <div className="mb-2 flex flex-wrap items-center gap-2">
-            <Badge variant={online ? "secondary" : "destructive"}>
-              {online ? "Online" : "Offline"}
-            </Badge>
-            {pending > 0 && <Badge variant="outline">{pending} queued</Badge>}
-            {innings.isCompleted && <Badge variant="outline">Innings complete</Badge>}
-          </div>
           <h1 className="text-balance break-words text-lg font-bold tracking-tight sm:text-3xl">
             {innings.battingClubName} vs {innings.bowlingClubName}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Innings {innings.inningsNumber} · {displayState?.homeClub?.name ?? "Home"} vs {displayState?.awayClub?.name ?? "Away"}
+            Innings {innings.inningsNumber} · {serverState.homeClub?.name ?? "Home"} vs{" "}
+            {serverState.awayClub?.name ?? "Away"}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -630,159 +871,321 @@ export default function ScoringConsole() {
         </div>
       </div>
 
-      <section
-        aria-label="Current score"
-        className="sticky top-16 z-30 mb-5 rounded-xl border border-primary/20 bg-card/95 p-3 shadow-sm backdrop-blur sm:p-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-              Innings {innings.inningsNumber} · {innings.battingClubName}
-            </p>
-            <div className="mt-1 flex items-baseline gap-2 font-mono font-bold tracking-tight" aria-hidden="true">
-              <AnimatedNumber value={innings.totalRuns} className="text-4xl sm:text-5xl" />
-              <span className="mx-1 text-2xl text-muted-foreground sm:text-3xl">/</span>
-              <AnimatedNumber value={innings.wickets} className="text-3xl sm:text-4xl" />
+      <div className="grid gap-4 lg:grid-cols-[minmax(320px,420px)_minmax(0,1fr)]">
+        <Card data-scoring-panel="compact" className="overflow-hidden gap-0 py-0 lg:col-span-2">
+          <CardHeader className="border-b bg-muted/30 px-4 py-3 sm:px-6">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <CardTitle>Live score</CardTitle>
+                <CardDescription className="mt-1 truncate text-xs sm:text-sm">
+                  {innings.battingClubName} batting · {innings.bowlingClubName} bowling
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Badge variant={online ? "secondary" : "destructive"}>{online ? "Online" : "Offline"}</Badge>
+                {stream.connected && <Badge variant="outline">Live</Badge>}
+                {pending > 0 && <Badge variant="outline">{pending} queued</Badge>}
+                {innings.isCompleted && <Badge variant="outline">Complete</Badge>}
+              </div>
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
-            <span className="font-semibold text-foreground">{formatOvers(innings.legalBalls, 6)} overs</span>
-            <span>CRR {innings.crr}</span>
-            {innings.targetRuns !== undefined && <span className="font-semibold text-foreground">Target {innings.targetRuns}</span>}
-          </div>
-        </div>
-        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          {`${innings.totalRuns} runs for ${innings.wickets} wickets after ${innings.overs} overs`}
-        </p>
-        <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
-      </section>
-
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(320px,380px)_minmax(0,1fr)]">
-        <div className="grid gap-3 lg:grid-cols-1">
-          <div className="grid grid-cols-2 gap-3">
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Striker</p>
-                <p className="mt-2 truncate font-bold">{striker?.name ?? "—"}</p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {striker ? `${striker.runs} (${striker.balls}) · SR ${formatStrikeRate(striker.runs, striker.balls)}` : "Select setup"}
+          </CardHeader>
+          <CardContent className="grid gap-3 p-4 max-[374px]:p-1 sm:p-6">
+            <div className="flex items-end justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+                  Innings {innings.inningsNumber}
                 </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
+                <div
+                  className="mt-0.5 flex items-baseline gap-1.5 font-mono font-bold tracking-tight"
+                  aria-hidden="true"
+                >
+                  <AnimatedNumber value={innings.totalRuns} className="text-4xl sm:text-5xl" />
+                  <span className="mx-0.5 text-xl text-muted-foreground sm:text-3xl">/</span>
+                  <AnimatedNumber value={innings.wickets} className="text-3xl sm:text-4xl" />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                <div className="rounded-md border bg-muted/20 px-2 py-1.5">
+                  <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Overs</p>
+                  <p className="mt-0.5 text-sm font-semibold">{formatOvers(innings.legalBalls, ballsPerOver)}</p>
+                </div>
+                <div className="rounded-md border bg-muted/20 px-2 py-1.5">
+                  <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">CRR</p>
+                  <p className="mt-0.5 text-sm font-semibold">{innings.crr}</p>
+                </div>
+                <div className="rounded-md border bg-muted/20 px-2 py-1.5">
+                  <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Extras</p>
+                  <p className="mt-0.5 text-sm font-semibold">{innings.extras.total}</p>
+                </div>
+                {innings.targetRuns !== undefined ? (
+                  <>
+                    <div className="rounded-md border bg-muted/20 px-2 py-1.5">
+                      <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Target</p>
+                      <p className="mt-0.5 text-sm font-semibold">{innings.targetRuns}</p>
+                    </div>
+                    <div className="rounded-md border bg-muted/20 px-2 py-1.5">
+                      <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Need</p>
+                      <p className="mt-0.5 text-sm font-semibold">{innings.runsRemaining}</p>
+                    </div>
+                    <div className="rounded-md border bg-muted/20 px-2 py-1.5">
+                      <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">RRR</p>
+                      <p className="mt-0.5 text-sm font-semibold">{innings.rrr}</p>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="min-w-0 rounded-md border bg-muted/20 p-2">
+                <p className="flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <BatIcon className="size-3" />
+                  Striker
+                </p>
+                <p className="mt-0.5 truncate text-xs font-semibold">{striker?.name ?? "—"}</p>
+                <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
+                  {striker ? `${striker.runs} (${striker.balls}) · SR ${formatStrikeRate(striker.runs, striker.balls)}` : "Pick an opener"}
+                </p>
+              </div>
+              <div className="min-w-0 rounded-md border bg-muted/20 p-2">
+                <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Non-striker</p>
+                <p className="mt-0.5 truncate text-xs font-semibold">{nonStriker?.name ?? "—"}</p>
+                <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
+                  {nonStriker ? `${nonStriker.runs} (${nonStriker.balls}) · SR ${formatStrikeRate(nonStriker.runs, nonStriker.balls)}` : "Pick an opener"}
+                </p>
+              </div>
+              <div className="min-w-0 rounded-md border bg-muted/20 p-2">
+                <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Bowler</p>
+                <p className="mt-0.5 truncate text-xs font-semibold">
+                  {effectiveBowlerId ? playerName(effectiveBowlerId) : "Pick bowler"}
+                </p>
+                <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
+                  {displayBowler
+                    ? `${displayBowler.overs} ov · ${displayBowler.maidens} maid · ${displayBowler.runsConceded} runs · ${displayBowler.wickets} wkts`
+                    : "No figures yet"}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-3 border-t pt-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold">Record delivery</p>
+                  <p className="text-xs text-muted-foreground">Tap the runs scored on this ball.</p>
+                </div>
+                <Button variant="outline" size="sm" onClick={undo} disabled={submitting}>
+                  <RotateCcw data-icon="inline-start" />
+                  Undo
+                </Button>
+              </div>
+
+              {renderPrompt()}
+
+              <div className="grid grid-cols-6 gap-1.5 max-[374px]:gap-1 sm:gap-3">
+                {RUN_OPTIONS.map((runs) => (
+                  <Button
+                    key={runs}
+                    type="button"
+                    className="h-16 min-w-0 px-1 text-xl font-bold sm:h-20 sm:text-2xl"
+                    variant={runs === 6 ? "destructive" : runs >= 4 ? "secondary" : "default"}
+                    onClick={() => recordDelivery({ runsScored: runs })}
+                    disabled={!canScore || promptKind !== "none"}
+                    aria-label={`Record ${runs} ${runs === 1 ? "run" : "runs"}`}
+                  >
+                    {runs}
+                  </Button>
+                ))}
+              </div>
+
+              <div>
+                <p className="mb-1.5 text-xs font-semibold">Extras</p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <Button
+                    variant="outline"
+                    className="h-14"
+                    onClick={() => recordDelivery({ runsScored: 0, extraType: "WIDE", extraRuns: 1 })}
+                    disabled={!canScore || promptKind !== "none"}
+                    aria-label="Record wide, one extra run"
+                  >
+                    Wide +1
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-14"
+                    onClick={() => recordDelivery({ runsScored: 0, extraType: "NO_BALL", extraRuns: 1 })}
+                    disabled={!canScore || promptKind !== "none"}
+                    aria-label="Record no ball, one extra run"
+                  >
+                    No ball +1
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-14"
+                    onClick={() => recordDelivery({ runsScored: 0, extraType: "BYE", extraRuns: 1 })}
+                    disabled={!canScore || promptKind !== "none"}
+                    aria-label="Record bye, one extra run"
+                  >
+                    Bye +1
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-14"
+                    onClick={() => recordDelivery({ runsScored: 0, extraType: "LEG_BYE", extraRuns: 1 })}
+                    disabled={!canScore || promptKind !== "none"}
+                    aria-label="Record leg bye, one extra run"
+                  >
+                    Leg bye +1
+                  </Button>
+                </div>
+              </div>
+
+              <Button
+                variant="destructive"
+                className="h-14 w-full text-base"
+                onClick={openWicket}
+                disabled={!canScore || promptKind !== "none" || availableBatsmen.length === 0}
+              >
+                Record wicket
+              </Button>
+
+              {pending > 0 && (
+                <Alert>
+                  <WifiOff />
+                  <AlertTitle>{pending} deliveries waiting to sync</AlertTitle>
+                  <AlertDescription className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <span>Keep this screen open until all deliveries are synced.</span>
+                    <Button variant="outline" size="sm" onClick={sync} disabled={submitting || !online}>
+                      <RefreshCw data-icon="inline-start" />
+                      Sync now
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              )}
+            </div>
+
+            <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+              {`${innings.totalRuns} runs for ${innings.wickets} wickets after ${innings.overs} overs`}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card className="overflow-hidden lg:col-start-1">
+          <CardHeader className="border-b bg-muted/30 px-4 py-4 sm:px-6">
+            <CardTitle>Players</CardTitle>
+            <CardDescription className="mt-1">
+              Striker, non-striker, and current bowler.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-4 sm:p-6">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="min-w-0 rounded-lg border p-3">
+                <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <BatIcon className="size-3.5" />
+                  Striker
+                </p>
+                <p className="mt-2 flex min-w-0 items-center gap-1.5 font-bold">
+                  <BatIcon className="size-4 shrink-0 text-primary" />
+                  <span className="truncate">{striker?.name ?? "—"}</span>
+                </p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {striker
+                    ? `${striker.runs} (${striker.balls}) · SR ${formatStrikeRate(striker.runs, striker.balls)}`
+                    : "Pick an opener"}
+                </p>
+              </div>
+              <div className="min-w-0 rounded-lg border p-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Non-striker</p>
                 <p className="mt-2 truncate font-bold">{nonStriker?.name ?? "—"}</p>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {nonStriker ? `${nonStriker.runs} (${nonStriker.balls})` : "Select setup"}
+                  {nonStriker
+                    ? `${nonStriker.runs} (${nonStriker.balls}) · SR ${formatStrikeRate(nonStriker.runs, nonStriker.balls)}`
+                    : "Pick an opener"}
                 </p>
-              </CardContent>
-            </Card>
-          </div>
-
-          <Card>
-            <CardContent className="p-4">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Bowler</p>
-                  <p className="mt-1 font-bold">{bowler?.name ?? "Choose bowler"}</p>
-                </div>
-                {currentBowler && <Badge variant="secondary">This over</Badge>}
               </div>
-              {!currentBowler && (
-                <Select value={selectedBowlerId} onValueChange={setSelectedBowlerId}>
-                  <SelectTrigger className="w-full" aria-label="Select bowler">
-                    <SelectValue placeholder="Select bowler" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {bowlingOptions.map((option) => (
-                        <SelectItem key={option.playerId} value={option.playerId}>
-                          {option.name}{option.stat ? ` · ${option.stat.overs}` : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+            </div>
 
-        <Card className="overflow-hidden">
+            <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border p-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Bowling</p>
+                <p className="mt-1 truncate font-bold">
+                  {effectiveBowlerId ? playerName(effectiveBowlerId) : "Pick bowler"}
+                </p>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  {displayBowler
+                    ? `${displayBowler.overs} ov · ${displayBowler.maidens} maid · ${displayBowler.runsConceded} runs · ${displayBowler.wickets} wkts`
+                    : "No figures yet"}
+                </p>
+              </div>
+              {pendingBowlerId && <Badge variant="secondary">Next over</Badge>}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="overflow-hidden lg:col-span-2">
           <CardHeader className="border-b bg-muted/30 px-4 py-4 sm:px-6">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-semibold leading-none tracking-tight">Record delivery</h2>
-                <CardDescription className="mt-1">Tap the runs scored on this ball.</CardDescription>
-              </div>
-              <Button variant="outline" size="sm" onClick={undo} disabled={submitting || !online}>
-                <RotateCcw data-icon="inline-start" />
-                Undo
-              </Button>
-            </div>
+            <CardTitle>Ball by ball</CardTitle>
+            <CardDescription className="mt-1">
+              Latest over and delivery record.
+            </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-col gap-5 p-4 sm:p-6">
-            <div className="grid grid-cols-3 gap-2.5 sm:gap-3 md:grid-cols-6">
-              {RUN_OPTIONS.map((runs) => (
-                <Button
-                  key={runs}
-                  type="button"
-                  className="h-16 text-xl font-bold sm:h-20 sm:text-2xl"
-                  variant={runs === 6 ? "destructive" : runs >= 4 ? "secondary" : "default"}
-                  onClick={() => recordDelivery({ runsScored: runs })}
-                  disabled={submitting || !bowler}
-                  aria-label={`Record ${runs} ${runs === 1 ? "run" : "runs"}`}
-                >
-                  {runs}
-                </Button>
-              ))}
-            </div>
-
-            <div>
-              <p className="mb-2 text-sm font-semibold">Extras</p>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <Button variant="outline" className="h-14" onClick={() => recordDelivery({ runsScored: 0, extraType: "WIDE", extraRuns: 1 })} disabled={submitting || !bowler} aria-label="Record wide, one extra run">
-                  Wide +1
-                </Button>
-                <Button variant="outline" className="h-14" onClick={() => recordDelivery({ runsScored: 0, extraType: "NO_BALL", extraRuns: 1 })} disabled={submitting || !bowler} aria-label="Record no ball, one extra run">
-                  No ball +1
-                </Button>
-                <Button variant="outline" className="h-14" onClick={() => recordDelivery({ runsScored: 0, extraType: "BYE", extraRuns: 1 })} disabled={submitting || !bowler} aria-label="Record bye, one extra run">
-                  Bye +1
-                </Button>
-                <Button variant="outline" className="h-14" onClick={() => recordDelivery({ runsScored: 0, extraType: "LEG_BYE", extraRuns: 1 })} disabled={submitting || !bowler} aria-label="Record leg bye, one extra run">
-                  Leg bye +1
-                </Button>
-              </div>
-            </div>
-
-            <Button
-              variant="destructive"
-              className="h-14 w-full text-base"
-              onClick={openWicket}
-              disabled={submitting || !bowler || bench.length === 0}
-            >
-              Record wicket
-            </Button>
-
-            {pending > 0 && (
-              <div className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-3">
-                  <WifiOff className="mt-0.5 shrink-0 text-muted-foreground" />
-                  <div>
-                    <p className="text-sm font-semibold">{pending} deliveries waiting to sync</p>
-                    <p className="text-xs text-muted-foreground">Keep this screen open until all deliveries are synced.</p>
-                  </div>
+          <CardContent className="p-4 sm:p-6">
+            <div className="grid gap-4">
+              <div>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Latest over</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {latestOverBalls.length > 0 ? (
+                    latestOverBalls.map((event) => (
+                      <Badge key={event.sequenceNumber} variant={deliveryVariant(event)} className="min-w-9 justify-center font-mono">
+                        {deliveryLabel(event)}
+                      </Badge>
+                    ))
+                  ) : (
+                    <span className="text-sm text-muted-foreground">No balls yet</span>
+                  )}
                 </div>
-                <Button variant="outline" size="sm" onClick={sync} disabled={submitting || !online}>
-                  <RefreshCw data-icon="inline-start" />
-                  Sync now
-                </Button>
               </div>
-            )}
 
-            {renderWicketDialog()}
+              <div>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Delivery record
+                </p>
+                {recentDeliveries.length > 0 ? (
+                  <div className="grid gap-2">
+                    {recentDeliveries.map((row) => (
+                      <div
+                        key={row.event.sequenceNumber}
+                        className="flex items-center gap-3 rounded-lg border px-3 py-2"
+                      >
+                        <Badge
+                          variant={deliveryVariant(row.event)}
+                          className="w-10 shrink-0 justify-center font-mono"
+                        >
+                          {row.result}
+                        </Badge>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">{row.outcome}</p>
+                          <p className="text-xs text-muted-foreground">
+                            Ball {row.label} · {playerName(row.event.bowlerId)}
+                          </p>
+                        </div>
+                        {row.isPending && <Badge variant="outline">Pending</Badge>}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <Empty className="border-dashed p-4">
+                    <EmptyHeader>
+                      <EmptyTitle className="text-sm">No deliveries yet</EmptyTitle>
+                      <EmptyDescription>Record a ball to see it here.</EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                )}
+              </div>
+            </div>
+
+            <p className="sr-only" role="status" aria-live="polite">
+              {announcement}
+            </p>
           </CardContent>
         </Card>
       </div>

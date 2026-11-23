@@ -18,6 +18,29 @@ export const dynamic = "force-dynamic"
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const clubId = searchParams.get("clubId")
+  const remembered = searchParams.get("remembered") === "1"
+
+  if (remembered && clubId) {
+    // Return the most recently confirmed team for this club across all matches,
+    // so the scoring console can pre-select "these are the players of this team".
+    const recent = await db.match.findFirst({
+      where: {
+        OR: [{ homeClubId: clubId }, { awayClubId: clubId }],
+        squads: { some: { clubId, isPlayingXI: true } },
+      },
+      include: {
+        squads: {
+          where: { clubId, isPlayingXI: true },
+          include: { player: true },
+          orderBy: { player: { name: "asc" } },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    })
+    const playerIds = recent?.squads.map((squad) => squad.playerId) ?? []
+    return json(playerIds)
+  }
+
   const players = await db.player.findMany({
     where: clubId ? { clubId } : {},
     include: { club: { select: { id: true, name: true } } },

@@ -125,15 +125,31 @@ export default function TournamentsPage() {
 
   const onSubmit = async (values: z.infer<typeof schema>) => {
     setSubmitting(true)
+    form.reset()
+    setOpen(false)
     try {
-      await apiJson<Tournament>("/api/tournaments", {
-        method: "POST",
-        body: values,
+      await tournamentsCache.mutate({
+        apply: (current) => [
+          ...(current ?? []),
+          {
+            id: `optimistic-tournament-${Date.now()}`,
+            name: values.name,
+            format: values.format,
+            oversPerInnings: values.oversPerInnings,
+            maxOversPerBowler: values.maxOversPerBowler,
+            ballsPerOver: values.ballsPerOver,
+            wideRuns: values.wideRuns,
+            noBallRuns: values.noBallRuns,
+            lastManStands: values.lastManStands,
+            managerId: null,
+          },
+        ],
+        request: () =>
+          apiJson<Tournament>("/api/tournaments", {
+            method: "POST",
+            body: values,
+          }),
       })
-      form.reset()
-      setOpen(false)
-      await tournamentsCache.refresh()
-      toast.success("Tournament created")
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to create the tournament")
     } finally {
@@ -154,15 +170,19 @@ export default function TournamentsPage() {
 
   const saveEditing = async () => {
     if (!editing) return
+    const updated = editing
     setSavingEdit(true)
+    setEditing(null)
     try {
-      await apiJson<Tournament>(`/api/tournaments/${editing.id}`, {
-        method: "PATCH",
-        body: editValues,
+      await tournamentsCache.mutate({
+        apply: (current) =>
+          (current ?? []).map((tournament) => (tournament.id === updated.id ? { ...tournament, ...editValues } : tournament)),
+        request: () =>
+          apiJson<Tournament>(`/api/tournaments/${updated.id}`, {
+            method: "PATCH",
+            body: editValues,
+          }),
       })
-      setEditing(null)
-      await tournamentsCache.refresh()
-      toast.success("Tournament updated")
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to update the tournament")
     } finally {
@@ -173,12 +193,13 @@ export default function TournamentsPage() {
   const deleteTournament = async (tournament: Tournament) => {
     if (!window.confirm(`Delete ${tournament.name}? Fixtures stay in place but lose their competition.`)) return
     setDeletingId(tournament.id)
+    setSelected((current) => current.filter((id) => id !== tournament.id))
+    if (editing?.id === tournament.id) setEditing(null)
     try {
-      await apiJson(`/api/tournaments/${tournament.id}`, { method: "DELETE" })
-      setSelected((current) => current.filter((id) => id !== tournament.id))
-      if (editing?.id === tournament.id) setEditing(null)
-      await tournamentsCache.refresh()
-      toast.success("Tournament deleted")
+      await tournamentsCache.mutate({
+        apply: (current) => (current ?? []).filter((item) => item.id !== tournament.id),
+        request: () => apiJson(`/api/tournaments/${tournament.id}`, { method: "DELETE" }),
+      })
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to delete the tournament")
     } finally {
@@ -188,16 +209,20 @@ export default function TournamentsPage() {
 
   const bulkDeleteTournaments = async () => {
     if (!selected.length) return
-    const deleteCount = selected.length
+    const ids = selected
+    const deleteCount = ids.length
     if (!window.confirm(`Delete ${deleteCount} tournament${deleteCount === 1 ? "" : "s"}? Fixtures stay in place but lose their competition.`)) return
     setBulkDeleting(true)
+    setSelected([])
     try {
-      for (const id of selected) {
-        await apiJson(`/api/tournaments/${id}`, { method: "DELETE" })
-      }
-      setSelected([])
-      await tournamentsCache.refresh()
-      toast.success(`${deleteCount} tournaments deleted`)
+      await tournamentsCache.mutate({
+        apply: (current) => (current ?? []).filter((tournament) => !ids.includes(tournament.id)),
+        request: async () => {
+          for (const id of ids) {
+            await apiJson(`/api/tournaments/${id}`, { method: "DELETE" })
+          }
+        },
+      })
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to delete the selected tournaments")
     } finally {

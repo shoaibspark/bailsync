@@ -619,6 +619,7 @@ export function computeMatchState(
         dismissedPlayerId: e.dismissedPlayerId,
         fielderId: e.fielderId,
         incomingBatterId: e.incomingBatterId,
+        clientEventId: e.clientEventId,
         deletedAt: e.deletedAt,
         wagonWheelZone: e.wagonWheelZone,
         commentaryText: e.commentaryText,

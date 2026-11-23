@@ -56,6 +56,7 @@ export interface BallEventInput {
   dismissedPlayerId?: PlayerId
   fielderId?: PlayerId
   incomingBatterId?: PlayerId // new batter after a wicket
+  clientEventId?: string
   deletedAt?: Date | null
   wagonWheelZone?: number
   commentaryText?: string

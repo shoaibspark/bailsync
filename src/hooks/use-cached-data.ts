@@ -1,7 +1,16 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { readLocal, writeLocal } from "@/lib/local-cache"
+import { readLocal, removeLocal, writeLocal } from "@/lib/local-cache"
+
+export type OptimisticMutation<T> = {
+  /** Return the next cached value immediately. Return null to clear it. */
+  apply: (current: T | null) => T | null
+  /** The side effect that must succeed for the optimistic change to stay. */
+  request: () => Promise<unknown>
+  /** Revalidate from the API after success. Defaults to true. */
+  revalidate?: boolean
+}
 
 export type CachedData<T> = {
   data: T | null
@@ -11,6 +20,8 @@ export type CachedData<T> = {
   isOffline: boolean
   error: string | null
   refresh: () => Promise<void>
+  /** Apply a change instantly, then roll back if the request fails. */
+  mutate: (options: OptimisticMutation<T>) => Promise<void>
 }
 
 /**
@@ -31,6 +42,7 @@ export function useCachedData<T>(
   const [isOffline, setIsOffline] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fetcherRef = useRef(fetcher)
+  const dataRef = useRef<T | null>(null)
 
   useEffect(() => {
     fetcherRef.current = fetcher
@@ -42,6 +54,7 @@ export function useCachedData<T>(
     try {
       const payload = await fetcherRef.current()
       const entry = await writeLocal(key, payload)
+      dataRef.current = payload
       setData(payload)
       setUpdatedAt(entry.updatedAt)
       setIsOffline(false)
@@ -66,6 +79,7 @@ export function useCachedData<T>(
     readLocal<T>(key)
       .then((entry) => {
         if (cancelled || !entry) return
+        dataRef.current = entry.data
         setData(entry.data)
         setUpdatedAt(entry.updatedAt)
         setIsLoading(false)
@@ -81,5 +95,43 @@ export function useCachedData<T>(
     }
   }, [key, enabled, revalidateOnMount, refresh])
 
-  return { data, updatedAt, isLoading, isRefreshing, isOffline, error, refresh }
+  const mutate = useCallback(
+    async ({ apply, request, revalidate = true }: OptimisticMutation<T>) => {
+      const snapshot = dataRef.current
+      const optimistic = apply(snapshot)
+
+      if (key) {
+        dataRef.current = optimistic
+        setData(optimistic)
+        if (optimistic === null) {
+          await removeLocal(key).catch(() => {})
+        } else {
+          await writeLocal(key, optimistic).catch(() => {})
+        }
+      }
+
+      try {
+        await request()
+        if (revalidate) await refresh()
+      } catch (error) {
+        dataRef.current = snapshot
+        setData(snapshot)
+        if (key) {
+          if (snapshot === null) {
+            await removeLocal(key).catch(() => {})
+          } else {
+            await writeLocal(key, snapshot).catch(() => {})
+          }
+        }
+        // A partially completed batch can leave the server ahead of the
+        // snapshot. Reconcile quietly when possible, while still surfacing the
+        // original error to the caller.
+        if (revalidate) await refresh().catch(() => {})
+        throw error
+      }
+    },
+    [key, refresh],
+  )
+
+  return { data, updatedAt, isLoading, isRefreshing, isOffline, error, refresh, mutate }
 }

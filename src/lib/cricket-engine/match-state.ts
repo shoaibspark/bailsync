@@ -84,6 +84,7 @@ export async function getMatchStateSnapshot(matchId: string): Promise<MatchState
       dismissedPlayerId: event.dismissedPlayerId ?? undefined,
       fielderId: event.fielderId ?? undefined,
       incomingBatterId: event.incomingBatterId ?? undefined,
+      clientEventId: event.clientEventId ?? undefined,
       deletedAt: event.deletedAt,
       wagonWheelZone: event.wagonWheelZone ?? undefined,
       commentaryText: event.commentaryText ?? undefined,

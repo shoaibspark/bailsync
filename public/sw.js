@@ -1,13 +1,19 @@
 // Service Worker for Bailsync (production only, disabled in dev).
-// Caching strategy:
-//  - App shell + static assets: CacheFirst (precached)
-//  - Pages/navigations: NetworkFirst with cache fallback -> offline page
-//  - Read APIs: StaleWhileRevalidate
-//  - Images: CacheFirst with expiration
-// NEVER cached: SSE stream, mutating requests (POST/PATCH/DELETE), auth routes,
-// responses with Set-Cookie/Authorization.
+//
+// Caching rules:
+//  - Same-origin http(s) GET requests only.
+//  - App shell: precached with resilient per-file installs.
+//  - Static assets: CacheFirst with versioned cache.
+//  - Navigations: NetworkFirst with offline fallback.
+//  - APIs/SSE/streams/auth/mutations: never intercepted or cached.
+//
+// This keeps realtime state authoritative from the network while still giving
+// the app a reliable offline shell.
 
-const CACHE_NAME = "bailsync-v3"
+const SHELL_CACHE_NAME = "bailsync-shell-v4"
+const ASSET_CACHE_NAME = "bailsync-assets-v4"
+const CURRENT_CACHES = new Set([SHELL_CACHE_NAME, ASSET_CACHE_NAME])
+
 const SHELL_URLS = [
   "/",
   "/login",
@@ -21,10 +27,9 @@ const SHELL_URLS = [
   "/icons/icon-maskable-512x512.png",
   "/icons/apple-touch-icon.png",
 ]
-const API_CACHE_NAME = "bailsync-api-v1"
 
-// Pages that require an authenticated session are never precached or cached,
-// otherwise a signed-out redirect could be stored under a protected route key.
+// Protected pages must never be cached; a signed-out redirect could otherwise
+// be stored under an authenticated route key.
 const PROTECTED_PATHS = [
   "/clubs",
   "/tournaments",
@@ -32,101 +37,139 @@ const PROTECTED_PATHS = [
   "/admin",
   "/matches/new",
 ]
-const isProtectedPath = (pathname) =>
-  PROTECTED_PATHS.some(
+
+const STATIC_ASSET_PATTERN = /\/_next\/static\/|\.(?:png|jpe?g|webp|avif|gif|svg|ico|woff2?|ttf|otf|css|js)$/i
+
+function isProtectedPath(pathname) {
+  return PROTECTED_PATHS.some(
     (path) => pathname === path || pathname.startsWith(`${path}/`),
   )
+}
 
-const isMutating = (method) =>
-  ["POST", "PATCH", "PUT", "DELETE"].includes(method)
-const isSSE = (url) => url.includes("/stream")
-const isAuthOrWrite = (url) =>
-  url.includes("/auth/") || isMutatingMethod(url)
-function isMutatingMethod(url) {
-  return false // method checked at fetch time
+function isBypassed(request, url) {
+  if (request.method !== "GET") return true
+  if (url.origin !== self.location.origin) return true
+  if (url.protocol !== "http:" && url.protocol !== "https:") return true
+  if (url.pathname.startsWith("/api/")) return true
+  if (url.pathname.startsWith("/auth/")) return true
+  if (url.pathname.includes("/stream")) return true
+  if (url.pathname.endsWith("/state")) return true
+  if (url.pathname.startsWith("/_next/webpack-hmr")) return true
+  if (request.headers.has("authorization")) return true
+  if (request.headers.get("cache-control")?.includes("no-store")) return true
+  if (request.headers.has("range")) return true
+  return false
+}
+
+function isCacheableResponse(response) {
+  return Boolean(
+    response &&
+      response.ok &&
+      response.type === "basic" &&
+      !response.redirected &&
+      !response.headers.has("set-cookie"),
+  )
+}
+
+async function safePut(cache, request, response) {
+  try {
+    await cache.put(request, response.clone())
+  } catch {
+    // Cache storage can fail for opaque/cross-origin/quota reasons. The live
+    // response is still returned to the page.
+  }
+}
+
+async function precacheShell() {
+  const cache = await caches.open(SHELL_CACHE_NAME)
+  await Promise.all(
+    SHELL_URLS.map(async (url) => {
+      try {
+        const existing = await cache.match(url)
+        if (existing) return
+        const response = await fetch(url, { cache: "no-store" })
+        if (isCacheableResponse(response)) await safePut(cache, url, response)
+      } catch {
+        // One missing icon or offline install must not break SW installation.
+      }
+    }),
+  )
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)).then(() => self.skipWaiting()),
-  )
+  event.waitUntil(precacheShell().then(() => self.skipWaiting()))
 })
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME && k !== API_CACHE_NAME).map((k) => caches.delete(k))),
-    ).then(() => self.clients.claim()),
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key.startsWith("bailsync-") && !CURRENT_CACHES.has(key))
+            .map((key) => caches.delete(key)),
+        ),
+      )
+      .then(() => self.clients.claim()),
   )
 })
 
-function isApiUrl(url) {
-  return url.startsWith(self.location.origin + "/api/")
-}
-
 self.addEventListener("fetch", (event) => {
   const { request } = event
-  const url = request.url
 
-  // Never intercept SSE or mutating/auth requests
-  if (isSSE(url)) return
-  if (request.method !== "GET") return
-  if (url.includes("/auth/")) return
-  if (request.headers.get("authorization")) return
-
-  // Images: CacheFirst
-  if (/\.(png|jpg|jpeg|webp|svg|ico)$/i.test(url)) {
-    event.respondWith(
-      caches.open(API_CACHE_NAME).then((cache) =>
-        cache.match(request).then((cached) =>
-          cached || fetch(request).then((resp) => {
-            cache.put(request, resp.clone())
-            return resp
-          }),
-        ),
-      ),
-    )
+  let url
+  try {
+    url = new URL(request.url)
+  } catch {
     return
   }
 
-  // Read APIs: StaleWhileRevalidate
-  if (isApiUrl(url)) {
+  if (isBypassed(request, url)) return
+
+  // App navigation: network first, then cached shell/offline fallback.
+  if (request.mode === "navigate" || request.destination === "document") {
     event.respondWith(
-      caches.open(API_CACHE_NAME).then((cache) =>
-        cache.match(request).then((cached) => {
-          const fetchPromise = fetch(request).then((resp) => {
-            if (resp.ok) cache.put(request, resp.clone())
-            return resp
+      (async () => {
+        const cache = await caches.open(SHELL_CACHE_NAME)
+        try {
+          const response = await fetch(request)
+          if (
+            isCacheableResponse(response) &&
+            !isProtectedPath(url.pathname) &&
+            !url.pathname.startsWith("/api/")
+          ) {
+            event.waitUntil(safePut(cache, request, response))
+          }
+          return response
+        } catch {
+          const cached = await cache.match(request)
+          if (cached) return cached
+          const offline = await cache.match("/offline")
+          if (offline) return offline
+          return new Response("Offline", {
+            status: 503,
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
           })
-          return cached || fetchPromise
-        }),
-      ),
-    )
-    return
-  }
-
-  // Pages / navigations: NetworkFirst -> cache -> offline fallback
-  const pathname = new URL(url).pathname
-  if (isProtectedPath(pathname)) {
-    event.respondWith(
-      fetch(request).catch(() => caches.match("/offline")),
-    )
-    return
-  }
-
-  event.respondWith(
-    fetch(request)
-      .then((resp) => {
-        if (resp.ok && resp.status === 200 && !resp.redirected) {
-          const copy = resp.clone()
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
         }
-        return resp
-      })
-      .catch(() =>
-        caches.match(request).then((cached) =>
-          cached || caches.match("/offline"),
-        ),
-      ),
-  )
+      })(),
+    )
+    return
+  }
+
+  // Static assets: cache first for fast repeat loads.
+  if (STATIC_ASSET_PATTERN.test(url.pathname)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(ASSET_CACHE_NAME)
+        const cached = await cache.match(request)
+        if (cached) return cached
+        const response = await fetch(request)
+        if (isCacheableResponse(response)) {
+          event.waitUntil(safePut(cache, request, response))
+        }
+        return response
+      })(),
+    )
+  }
 })

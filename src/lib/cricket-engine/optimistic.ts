@@ -56,9 +56,27 @@ export function computeDisplayState(
   const config = options.matchConfig ?? state.matchConfig
   const adds = options.adds ?? []
   const deletes = options.deletes ?? new Set<number>()
+
+  // The API publishes SSE before its HTTP response, so for one render the
+  // streamed state can contain an event that is still in `adds`. Without this
+  // guard the reducer counts it twice and the score visibly jumps before the
+  // cleanup effect removes the optimistic copy.
+  const streamedSequences = new Set(innings.events.map((event) => event.sequenceNumber))
+  const streamedClientEventIds = new Set(
+    innings.events.map((event) => event.clientEventId).filter((id): id is string => Boolean(id)),
+  )
+  const pendingAdds = adds.filter((event) => {
+    if (deletes.has(event.sequenceNumber)) return false
+    // A clientEventId is the only reliable identity when several scorers are
+    // online: another scorer's committed event can share our client sequence.
+    if (event.clientEventId) return !streamedClientEventIds.has(event.clientEventId)
+    // Legacy events without an id still need sequence-based reconciliation.
+    return !streamedSequences.has(event.sequenceNumber)
+  })
+
   const events = [...innings.events]
     .filter((e) => !deletes.has(e.sequenceNumber))
-    .concat(adds)
+    .concat(pendingAdds)
   const next = computeInningsState(config, inningsSetupFrom(innings), events)
   return setCurrentInnings(state, next)
 }

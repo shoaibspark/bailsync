@@ -8,8 +8,6 @@ const setupSchema = z.object({
   tossDecision: z.enum(["BAT", "BOWL"]),
   oversPerInnings: z.number().int().min(1).max(50).optional(),
   maxOversPerBowler: z.number().int().min(1).max(20).optional(),
-  homePlayerIds: z.array(z.string().uuid()).length(11),
-  awayPlayerIds: z.array(z.string().uuid()).length(11),
 })
 
 export const runtime = "nodejs"
@@ -27,7 +25,6 @@ export async function POST(
     const body = setupSchema.parse(await parseBody(req))
     const match = await db.match.findUnique({
       where: { id: matchId },
-      include: { innings: { include: { ballEvents: { where: { deletedAt: null } } } } },
     })
     if (!match) return errorResponse(404, "Match not found", "NOT_FOUND")
 
@@ -35,53 +32,46 @@ export async function POST(
       return errorResponse(400, "The toss winner must be one of the competing clubs", "INVALID_TOSS")
     }
 
-    const selectedIds = [...body.homePlayerIds, ...body.awayPlayerIds]
-    if (new Set(selectedIds).size !== selectedIds.length) {
-      return errorResponse(400, "A player can only be selected once", "DUPLICATE_PLAYER")
-    }
-
-    const players = await db.player.findMany({ where: { id: { in: selectedIds } } })
-    if (players.length !== selectedIds.length) {
-      return errorResponse(400, "One or more selected players no longer exist", "INVALID_PLAYER")
-    }
-
-    const invalidHome = players.filter((player) => body.homePlayerIds.includes(player.id) && player.clubId !== match.homeClubId)
-    const invalidAway = players.filter((player) => body.awayPlayerIds.includes(player.id) && player.clubId !== match.awayClubId)
-    if (invalidHome.length || invalidAway.length) {
-      return errorResponse(400, "Each XI must contain players from its own club", "INVALID_SQUAD")
-    }
-
-    const recordedDeliveries = match.innings.reduce((total, innings) => total + innings.ballEvents.length, 0)
+    const recordedDeliveries = await db.ballEvent.count({
+      where: { deletedAt: null, innings: { matchId } },
+    })
     if (recordedDeliveries > 0) {
-      return errorResponse(409, "The playing XIs cannot be changed after scoring has started", "MATCH_IN_PROGRESS")
+      return errorResponse(409, "The match setup cannot be changed after scoring has started", "MATCH_IN_PROGRESS")
     }
 
-    const battingClubId = body.tossDecision === "BAT"
-      ? body.tossWinnerClubId
-      : body.tossWinnerClubId === match.homeClubId ? match.awayClubId : match.homeClubId
+    const battingClubId =
+      body.tossDecision === "BAT"
+        ? body.tossWinnerClubId
+        : body.tossWinnerClubId === match.homeClubId
+          ? match.awayClubId
+          : match.homeClubId
     const bowlingClubId = battingClubId === match.homeClubId ? match.awayClubId : match.homeClubId
 
+    // Register every player from both clubs as available for this match.
+    // Players are promoted to the batting/bowling line-up dynamically during
+    // scoring (opening pair, next batsman, next bowler) rather than pre-selected.
+    const allPlayers = await db.player.findMany({
+      where: { clubId: { in: [match.homeClubId, match.awayClubId] } },
+      select: { id: true, clubId: true },
+    })
+
+    // One pair of statements replaces the previous per-player upsert loop.
+    // Setup is only allowed before any delivery exists, so rebuilding the
+    // squad table for this match cannot discard live scoring state.
+    await db.$transaction([
+      db.matchSquad.deleteMany({ where: { matchId } }),
+      db.matchSquad.createMany({
+        data: allPlayers.map((player) => ({
+          matchId,
+          clubId: player.clubId,
+          playerId: player.id,
+          isPlayingXI: true,
+        })),
+        skipDuplicates: true,
+      }),
+    ])
+
     const result = await db.$transaction(async (tx) => {
-      await tx.matchSquad.updateMany({
-        where: { matchId, isPlayingXI: true },
-        data: { isPlayingXI: false },
-      })
-
-      for (const playerId of body.homePlayerIds) {
-        await tx.matchSquad.upsert({
-          where: { matchId_playerId: { matchId, playerId } },
-          update: { isPlayingXI: true },
-          create: { matchId, clubId: match.homeClubId, playerId, isPlayingXI: true },
-        })
-      }
-      for (const playerId of body.awayPlayerIds) {
-        await tx.matchSquad.upsert({
-          where: { matchId_playerId: { matchId, playerId } },
-          update: { isPlayingXI: true },
-          create: { matchId, clubId: match.awayClubId, playerId, isPlayingXI: true },
-        })
-      }
-
       const innings = await tx.innings.upsert({
         where: { matchId_inningsNumber: { matchId, inningsNumber: 1 } },
         update: { battingClubId, bowlingClubId, isCompleted: false },
@@ -107,7 +97,7 @@ export async function POST(
     return json(result)
   } catch (e: any) {
     if (e instanceof z.ZodError) {
-      return errorResponse(400, "Select 11 valid players for each team and complete the toss", "VALIDATION_ERROR")
+      return errorResponse(400, "Complete the toss and match rules to continue", "VALIDATION_ERROR")
     }
     if (e?.status === 401 || e?.status === 403) {
       return errorResponse(e.status, e.message, e.code)

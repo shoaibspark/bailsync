@@ -138,21 +138,36 @@ export default function MatchPage() {
   }, [matchId])
 
   const saveMatch = async () => {
+    const snapshot = matchDetails
+    const scheduledAt = manageForm.scheduledAt ? new Date(manageForm.scheduledAt).toISOString() : null
+    const optimisticDetails: MatchDetails | null = snapshot
+      ? {
+          ...snapshot,
+          venue: manageForm.venue || null,
+          scheduledAt,
+          oversPerInnings: manageForm.oversPerInnings,
+          maxOversPerBowler: manageForm.maxOversPerBowler,
+          status: manageForm.status,
+        }
+      : null
     setSaving(true)
+    setMatchDetails(optimisticDetails)
+    setManaging(false)
     try {
       await apiJson(`/api/matches/${matchId}`, {
         method: "PATCH",
         body: {
           venue: manageForm.venue || null,
-          scheduledAt: manageForm.scheduledAt ? new Date(manageForm.scheduledAt).toISOString() : null,
+          scheduledAt,
           oversPerInnings: manageForm.oversPerInnings,
           maxOversPerBowler: manageForm.maxOversPerBowler,
           status: manageForm.status,
         },
       })
-      toast.success("Match details updated")
       router.refresh()
     } catch (cause: any) {
+      setMatchDetails(snapshot)
+      setManaging(true)
       toast.error(cause.message ?? "Unable to update the match")
     } finally {
       setSaving(false)

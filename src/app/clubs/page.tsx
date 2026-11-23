@@ -102,19 +102,29 @@ export default function ClubsPage() {
 
   const onSubmit = async (values: z.infer<typeof schema>) => {
     setSubmitting(true)
+    form.reset()
+    setOpen(false)
     try {
-      await apiJson<Club>("/api/clubs", {
-        method: "POST",
-        body: {
-          name: values.name,
-          shortName: values.shortName || undefined,
-          city: values.city || undefined,
-        },
+      await clubsCache.mutate({
+        apply: (current) => [
+          ...(current ?? []),
+          {
+            id: `optimistic-club-${Date.now()}`,
+            name: values.name,
+            shortName: values.shortName || null,
+            city: values.city || null,
+          },
+        ],
+        request: () =>
+          apiJson<Club>("/api/clubs", {
+            method: "POST",
+            body: {
+              name: values.name,
+              shortName: values.shortName || undefined,
+              city: values.city || undefined,
+            },
+          }),
       })
-      form.reset()
-      setOpen(false)
-      await clubsCache.refresh()
-      toast.success("Club created")
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to create the club")
     } finally {
@@ -131,19 +141,27 @@ export default function ClubsPage() {
 
   const saveEditing = async () => {
     if (!editing) return
+    const updated = editing
     setSavingEdit(true)
+    setEditing(null)
     try {
-      await apiJson<Club>(`/api/clubs/${editing.id}`, {
-        method: "PATCH",
-        body: {
-          name: editName,
-          shortName: editShortName || null,
-          city: editCity || null,
-        },
+      await clubsCache.mutate({
+        apply: (current) =>
+          (current ?? []).map((club) =>
+            club.id === updated.id
+              ? { ...club, name: editName, shortName: editShortName || null, city: editCity || null }
+              : club,
+          ),
+        request: () =>
+          apiJson<Club>(`/api/clubs/${updated.id}`, {
+            method: "PATCH",
+            body: {
+              name: editName,
+              shortName: editShortName || null,
+              city: editCity || null,
+            },
+          }),
       })
-      setEditing(null)
-      await clubsCache.refresh()
-      toast.success("Club updated")
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to update the club")
     } finally {
@@ -154,12 +172,13 @@ export default function ClubsPage() {
   const deleteClub = async (club: Club) => {
     if (!window.confirm(`Delete ${club.name}? This also removes its players, squads, and match history.`)) return
     setDeletingId(club.id)
+    setSelected((current) => current.filter((id) => id !== club.id))
+    if (editing?.id === club.id) setEditing(null)
     try {
-      await apiJson(`/api/clubs/${club.id}`, { method: "DELETE" })
-      setSelected((current) => current.filter((id) => id !== club.id))
-      if (editing?.id === club.id) setEditing(null)
-      await clubsCache.refresh()
-      toast.success("Club deleted")
+      await clubsCache.mutate({
+        apply: (current) => (current ?? []).filter((item) => item.id !== club.id),
+        request: () => apiJson(`/api/clubs/${club.id}`, { method: "DELETE" }),
+      })
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to delete the club")
     } finally {
@@ -169,16 +188,20 @@ export default function ClubsPage() {
 
   const bulkDelete = async () => {
     if (!selected.length) return
-    const deleteCount = selected.length
+    const ids = selected
+    const deleteCount = ids.length
     if (!window.confirm(`Delete ${deleteCount} club${deleteCount === 1 ? "" : "s"}? Players, squads, and match history will be removed.`)) return
     setBulkDeleting(true)
+    setSelected([])
     try {
-      for (const id of selected) {
-        await apiJson(`/api/clubs/${id}`, { method: "DELETE" })
-      }
-      setSelected([])
-      await clubsCache.refresh()
-      toast.success(`${deleteCount} clubs deleted`)
+      await clubsCache.mutate({
+        apply: (current) => (current ?? []).filter((club) => !ids.includes(club.id)),
+        request: async () => {
+          for (const id of ids) {
+            await apiJson(`/api/clubs/${id}`, { method: "DELETE" })
+          }
+        },
+      })
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to delete the selected clubs")
     } finally {

@@ -112,11 +112,12 @@ export default function MatchesPage() {
     const label = `${match.homeClub?.name ?? "Home"} vs ${match.awayClub?.name ?? "Away"}`
     if (!window.confirm(`Delete ${label}? This removes the fixture and its recorded deliveries.`)) return
     setDeletingId(match.id)
+    setSelected((current) => current.filter((id) => id !== match.id))
     try {
-      await apiJson(`/api/matches/${match.id}`, { method: "DELETE" })
-      toast.success("Match deleted")
-      setSelected((current) => current.filter((id) => id !== match.id))
-      await matchesCache.refresh()
+      await matchesCache.mutate({
+        apply: (current) => (current ?? []).filter((item) => item.id !== match.id),
+        request: () => apiJson(`/api/matches/${match.id}`, { method: "DELETE" }),
+      })
       router.refresh()
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to delete the match")
@@ -127,16 +128,20 @@ export default function MatchesPage() {
 
   const bulkDelete = async () => {
     if (!selected.length) return
-    const count = selected.length
+    const ids = selected
+    const count = ids.length
     if (!window.confirm(`Delete ${count} fixture${count === 1 ? "" : "s"}? Recorded deliveries are removed too.`)) return
     setBulkDeleting(true)
+    setSelected([])
     try {
-      for (const id of selected) {
-        await apiJson(`/api/matches/${id}`, { method: "DELETE" })
-      }
-      toast.success(`${count} matches deleted`)
-      setSelected([])
-      await matchesCache.refresh()
+      await matchesCache.mutate({
+        apply: (current) => (current ?? []).filter((match) => !ids.includes(match.id)),
+        request: async () => {
+          for (const id of ids) {
+            await apiJson(`/api/matches/${id}`, { method: "DELETE" })
+          }
+        },
+      })
       router.refresh()
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to delete the selected matches")

@@ -148,20 +148,31 @@ export default function PlayersPage() {
 
   const onSubmit = async (values: z.infer<typeof schema>) => {
     setSubmitting(true)
+    form.reset()
+    setOpen(false)
     try {
-      await apiJson<Player>("/api/players", {
-        method: "POST",
-        body: {
-          clubId: values.clubId,
-          name: values.name,
-          jerseyNumber: values.jerseyNumber,
-          role: values.role,
-        },
+      await playersCache.mutate({
+        apply: (current) => [
+          ...(current ?? []),
+          {
+            id: `optimistic-player-${Date.now()}`,
+            clubId: values.clubId,
+            name: values.name,
+            jerseyNumber: values.jerseyNumber ?? null,
+            role: values.role,
+          },
+        ],
+        request: () =>
+          apiJson<Player>("/api/players", {
+            method: "POST",
+            body: {
+              clubId: values.clubId,
+              name: values.name,
+              jerseyNumber: values.jerseyNumber,
+              role: values.role,
+            },
+          }),
       })
-      toast.success("Player added")
-      form.reset()
-      setOpen(false)
-      await playersCache.refresh()
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to add the player")
     } finally {
@@ -180,19 +191,26 @@ export default function PlayersPage() {
 
   const saveEditing = async () => {
     if (!editing) return
+    const updated = editing
+    const jerseyNumber = editValues.jerseyNumber === "" ? null : Number(editValues.jerseyNumber)
     setSavingEdit(true)
+    setEditing(null)
     try {
-      await apiJson<Player>(`/api/players/${editing.id}`, {
-        method: "PATCH",
-        body: {
-          name: editValues.name,
-          jerseyNumber: editValues.jerseyNumber === "" ? null : Number(editValues.jerseyNumber),
-          role: editValues.role,
-        },
+      await playersCache.mutate({
+        apply: (current) =>
+          (current ?? []).map((player) =>
+            player.id === updated.id ? { ...player, name: editValues.name, jerseyNumber, role: editValues.role } : player,
+          ),
+        request: () =>
+          apiJson<Player>(`/api/players/${updated.id}`, {
+            method: "PATCH",
+            body: {
+              name: editValues.name,
+              jerseyNumber,
+              role: editValues.role,
+            },
+          }),
       })
-      toast.success("Player updated")
-      setEditing(null)
-      await playersCache.refresh()
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to update the player")
     } finally {
@@ -203,12 +221,13 @@ export default function PlayersPage() {
   const deletePlayer = async (player: Player) => {
     if (!window.confirm(`Delete ${player.name} from ${clubName(player.clubId)}?`)) return
     setDeletingId(player.id)
+    setSelected((current) => current.filter((id) => id !== player.id))
+    if (editing?.id === player.id) setEditing(null)
     try {
-      await apiJson(`/api/players/${player.id}`, { method: "DELETE" })
-      toast.success("Player deleted")
-      setSelected((current) => current.filter((id) => id !== player.id))
-      if (editing?.id === player.id) setEditing(null)
-      await playersCache.refresh()
+      await playersCache.mutate({
+        apply: (current) => (current ?? []).filter((item) => item.id !== player.id),
+        request: () => apiJson(`/api/players/${player.id}`, { method: "DELETE" }),
+      })
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to delete the player")
     } finally {
@@ -218,15 +237,19 @@ export default function PlayersPage() {
 
   const bulkDelete = async () => {
     if (!selected.length) return
-    if (!window.confirm(`Delete ${selected.length} player${selected.length === 1 ? "" : "s"}? Squad entries will also be removed.`)) return
+    const ids = selected
+    if (!window.confirm(`Delete ${ids.length} player${ids.length === 1 ? "" : "s"}? Squad entries will also be removed.`)) return
     setBulkDeleting(true)
+    setSelected([])
     try {
-      for (const id of selected) {
-        await apiJson(`/api/players/${id}`, { method: "DELETE" })
-      }
-      toast.success("Players deleted")
-      setSelected([])
-      await playersCache.refresh()
+      await playersCache.mutate({
+        apply: (current) => (current ?? []).filter((player) => !ids.includes(player.id)),
+        request: async () => {
+          for (const id of ids) {
+            await apiJson(`/api/players/${id}`, { method: "DELETE" })
+          }
+        },
+      })
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to delete the selected players")
     } finally {

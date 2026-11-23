@@ -101,15 +101,30 @@ export default function AdminUsersPage() {
 
   const saveEdit = async () => {
     if (!editingUser) return
-    setUpdating(editingUser.id)
+    const updated = editingUser
+    setUpdating(updated.id)
+    closeEdit()
     try {
-      await apiJson<User>("/api/admin/users", {
-        method: "PATCH",
-        body: { userId: editingUser.id, role: editingUser.role, clubIds: editingUser.clubIds },
+      await usersCache.mutate({
+        apply: (current) =>
+          (current ?? []).map((user) =>
+            user.id === updated.id
+              ? {
+                  ...user,
+                  role: updated.role,
+                  clubIds: updated.clubIds,
+                  clubs: clubOptions
+                    .filter((option) => updated.clubIds.includes(option.value))
+                    .map((option) => ({ id: option.value, name: option.label })),
+                }
+              : user,
+          ),
+        request: () =>
+          apiJson<User>("/api/admin/users", {
+            method: "PATCH",
+            body: { userId: updated.id, role: updated.role, clubIds: updated.clubIds },
+          }),
       })
-      await usersCache.refresh()
-      toast.success("User access updated")
-      closeEdit()
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to update this user")
     } finally {
