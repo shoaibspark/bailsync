@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useState, useEffect } from "react"
+import { useMemo, useRef, useState } from "react"
 import toast from "react-hot-toast"
 import { LoaderCircle, Search, ShieldCheck, UsersRound, Pencil, Save } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -18,7 +18,6 @@ import { useCachedData } from "@/hooks/use-cached-data"
 import { useSession } from "@/hooks/use-session"
 import { AppRole, isManager, isSuperadmin, ROLES, ROLE_LABELS } from "@/lib/roles"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { ListSkeleton } from "@/components/list-skeleton"
 
 type User = {
@@ -40,26 +39,16 @@ const roleDetails: Record<AppRole, string> = {
   VIEWER: "Read-only access to public club information",
 }
 
-function useIsMobile() {
-  const [mobile, setMobile] = useState<boolean>(false)
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    setMobile(window.innerWidth < 768)
-    const mq = window.matchMedia("(max-width: 767px)")
-    const onChange = (e: MediaQueryListEvent) => setMobile(e.matches)
-    mq.addEventListener("change", onChange)
-    return () => mq.removeEventListener("change", onChange)
-  }, [])
-  return mobile
-}
-
 export default function AdminUsersPage() {
   const [updating, setUpdating] = useState("")
   const [editingUser, setEditingUser] = useState<User | null>(null)
   const [query, setQuery] = useState("")
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
-  const isMobile = useIsMobile()
+  // The club combobox popups its list into the dialog content: a modal dialog
+  // disables pointer events on <body>, which would make a <body> popup
+  // unclickable.
+  const editDialogContentRef = useRef<HTMLDivElement | null>(null)
   const { session, status } = useSession()
   const sessionLoading = status === "loading"
   const superadmin = isSuperadmin(session?.role)
@@ -183,6 +172,7 @@ export default function AdminUsersPage() {
               placeholder="Assign clubs"
               emptyLabel="No clubs available"
               disabled={updating === user.id}
+              portalContainer={editDialogContentRef}
             />
           </div>
         )}
@@ -307,33 +297,14 @@ export default function AdminUsersPage() {
         </CardContent>
       </Card>
 
-      {editingUser && (isMobile ? (
-        <Sheet open>
-          <SheetContent className="sm:max-w-md">
-            <SheetHeader>
-              <SheetTitle>Edit {editingUser.name || "user"}</SheetTitle>
-              <SheetDescription>Change the access role and club membership for {editingUser.email}.</SheetDescription>
-            </SheetHeader>
-            {editingUser && editSurface(editingUser)}
-            <SheetFooter>
-              <Button variant="outline" onClick={closeEdit} disabled={updating === editingUser.id}>
-                Cancel
-              </Button>
-              <Button onClick={saveEdit} disabled={updating === editingUser.id}>
-                {updating === editingUser.id ? <LoaderCircle className="animate-spin size-3" /> : <Save className="size-4" />}
-                Save
-              </Button>
-            </SheetFooter>
-          </SheetContent>
-        </Sheet>
-      ) : (
-        <Dialog open modal={true}>
-          <DialogContent className="sm:max-w-md">
+      {editingUser && (
+        <Dialog open modal={true} onOpenChange={(nextOpen) => { if (!nextOpen) closeEdit() }}>
+          <DialogContent ref={editDialogContentRef} className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle>Edit {editingUser.name || "user"}</DialogTitle>
               <DialogDescription>Change the access role and club membership for {editingUser.email}.</DialogDescription>
             </DialogHeader>
-            {editingUser && editSurface(editingUser)}
+            {editSurface(editingUser)}
             <DialogFooter>
               <Button variant="outline" onClick={closeEdit} disabled={updating === editingUser.id}>
                 Cancel
@@ -345,7 +316,7 @@ export default function AdminUsersPage() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
-      ))}
+      )}
     </div>
   )
 }

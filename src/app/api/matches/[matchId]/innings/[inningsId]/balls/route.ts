@@ -4,27 +4,8 @@ import { db } from "@/lib/db"
 import { sseHub } from "@/lib/realtime/sse-hub"
 import { getMatchStateSnapshot } from "@/lib/cricket-engine/match-state"
 import { requireAuth, requireScorer, json, errorResponse, parseBody } from "@/lib/api"
+import { appendDeliveriesToInnings } from "@/lib/scoring/append-deliveries"
 import { Prisma } from "@prisma/client"
-
-const ballSchema = z.object({
-  inningsId: z.string(),
-  sequenceNumber: z.number().int().positive(),
-  overNumber: z.number().int().optional(),
-  ballInOver: z.number().int().optional(),
-  strikerId: z.string(),
-  nonStrikerId: z.string(),
-  bowlerId: z.string(),
-  runsScored: z.number().int().min(0),
-  extraType: z.enum(["NONE", "WIDE", "NO_BALL", "BYE", "LEG_BYE", "PENALTY"]),
-  extraRuns: z.number().int().min(0),
-  isWicket: z.boolean(),
-  wicketType: z.enum(["BOWLED", "CAUGHT", "LBW", "RUN_OUT", "STUMPED", "HIT_WICKET", "RETIRED_HURT", "RETIRED_OUT", "OBSTRUCTING_FIELD", "TIMED_OUT"]).optional(),
-  dismissedPlayerId: z.string().nullable().optional(),
-  fielderId: z.string().nullable().optional(),
-  incomingBatterId: z.string().nullable().optional(),
-  clientEventId: z.string().optional(),
-  commentaryText: z.string().optional(),
-})
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -41,53 +22,7 @@ export async function POST(
     const body = await parseBody(req)
     const balls = Array.isArray(body) ? body : [body]
 
-    const results = await db.$transaction(async (tx: Prisma.TransactionClient) => {
-      const created: Array<{ id: string; inningsId: string }> = []
-      const last = await tx.ballEvent.aggregate({
-        _max: { sequenceNumber: true },
-        where: { inningsId },
-      })
-      let nextSequence = (last._max.sequenceNumber ?? 0) + 1
-      for (const raw of balls) {
-        const parsed = ballSchema.parse(raw)
-        if (parsed.inningsId !== inningsId) {
-          throw new Error("The ball does not belong to this innings")
-        }
-        if (parsed.clientEventId) {
-          const existing = await tx.ballEvent.findUnique({
-            where: { clientEventId: parsed.clientEventId },
-          })
-          if (existing) {
-            created.push({ id: existing.id, inningsId: existing.inningsId })
-            continue
-          }
-        }
-        const event = await tx.ballEvent.create({
-          data: {
-            inningsId: parsed.inningsId,
-            sequenceNumber: nextSequence++,
-            overNumber: parsed.overNumber ?? 0,
-            ballInOver: parsed.ballInOver ?? 0,
-            strikerId: parsed.strikerId,
-            nonStrikerId: parsed.nonStrikerId,
-            bowlerId: parsed.bowlerId,
-            runsScored: parsed.runsScored,
-            extraType: parsed.extraType,
-            extraRuns: parsed.extraRuns,
-            isWicket: parsed.isWicket,
-            wicketType: parsed.wicketType,
-            dismissedPlayerId: parsed.dismissedPlayerId,
-            fielderId: parsed.fielderId,
-            incomingBatterId: parsed.incomingBatterId,
-            clientEventId: parsed.clientEventId,
-            commentaryText: parsed.commentaryText,
-          },
-          select: { id: true, inningsId: true },
-        })
-        created.push(event)
-      }
-      return created
-    })
+    const results = await appendDeliveriesToInnings(db, inningsId, balls)
 
     const state = await getMatchStateSnapshot(matchId)
     if (state) sseHub.publish(matchId, state)

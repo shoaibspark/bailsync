@@ -53,3 +53,12 @@
 ## Phase 7: Docs
 - [x] 7.1 README.md (architecture, event sourcing, wire codec, offline queue, SSE caveat, demo creds)
 - [x] 7.2 DECISIONS.md (theme tokens, no-ball ball-faced choice, single-instance limitation, etc.)
+
+## Phase 8: Scoring console improvements (current)
+- [x] 8.1 Replace single `promptKind` with ordered step queue (`scoring-flow.ts`): dismissal → nextBatsman → nextBowler
+- [x] 8.2 Dismissal step: striker/non-striker choice (run-out allows non-striker), all 10 wicket types, fielder, runs on wicket ball
+- [x] 8.3 Block recording while any scoring step is pending
+- [x] 8.4 Server: lock-free atomic sequence allocation + bounded conflict retry (no more 409 on rapid taps)
+- [x] 8.5 Server: idempotent replayed `clientEventId` returns 200 (duplicate) not 409
+- [x] 8.6 Tests: scoring-flow unit tests (13), scoring console component tests (6), API concurrency tests (3)
+- [x] 8.7 DECISIONS.md entries for scoring flow, sequence allocation, combobox dialog portal

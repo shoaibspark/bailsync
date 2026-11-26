@@ -18,6 +18,17 @@ import { readLocal, writeLocal } from "@/lib/local-cache"
 import { useMatchStream } from "@/hooks/use-match-stream"
 import { formatOvers, formatStrikeRate } from "@/lib/cricket-engine/formatters"
 import { computeDisplayState } from "@/lib/cricket-engine/optimistic"
+import {
+  ALL_WICKET_TYPES,
+  cancelStepsForDelivery,
+  canCarryRunsOnWicketBall,
+  completeStep,
+  enqueueNextBowler,
+  enqueueWicketSteps,
+  isNonStrikerDismissalPossible,
+  requiresFielder,
+  type ScoringStep,
+} from "@/lib/cricket-engine/scoring-flow"
 import type { BallEventInput, InningsState, MatchState, WicketType } from "@/lib/cricket-engine/types"
 import { AnimatedNumber } from "@/components/animated-number"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -25,18 +36,9 @@ import { Skeleton } from "@/components/ui/skeleton"
 const CACHE_KEY = (matchId: string) => `match:state:${matchId}`
 const REMEMBER_KEY = (clubId: string) => `bailsync:remembered:${clubId}`
 const RUN_OPTIONS = [0, 1, 2, 3, 4, 6]
-const WICKET_TYPES: WicketType[] = [
-  "BOWLED",
-  "CAUGHT",
-  "LBW",
-  "RUN_OUT",
-  "STUMPED",
-  "HIT_WICKET",
-  "RETIRED_HURT",
-  "RETIRED_OUT",
-]
+const WICKET_RUN_OPTIONS = [0, 1, 2, 3]
 
-type PromptKind = "none" | "opening" | "nextBatsman" | "nextBowler"
+type ActivePromptKind = "none" | "opening" | "dismissal" | "nextBatsman" | "nextBowler"
 type ClubPlayer = { id: string; name: string; clubId: string }
 
 type DeliveryPayload = BallEventInput & {
@@ -162,7 +164,7 @@ export default function ScoringConsole() {
   const [deletes, setDeletes] = useState<Set<number>>(new Set())
   const [announcement, setAnnouncement] = useState("")
 
-  const [promptKind, setPromptKind] = useState<PromptKind>("none")
+  const [steps, setSteps] = useState<ScoringStep[]>([])
   const [selectedOpeningBatters, setSelectedOpeningBatters] = useState<string[]>([])
   const [selectedOpeningBowler, setSelectedOpeningBowler] = useState("")
   const [openingSelection, setOpeningSelection] = useState<{
@@ -173,8 +175,17 @@ export default function ScoringConsole() {
   const [nextBatsmanId, setNextBatsmanId] = useState("")
   const [nextBowlerId, setNextBowlerId] = useState("")
   const [selectedWicketType, setSelectedWicketType] = useState<WicketType>("BOWLED")
+  const [dismissedPlayerId, setDismissedPlayerId] = useState("")
+  const [fielderId, setFielderId] = useState("")
+  const [wicketRuns, setWicketRuns] = useState(0)
   const [pendingWicket, setPendingWicket] = useState<DeliveryPayload | null>(null)
   const [pendingBowlerId, setPendingBowlerId] = useState<string | null>(null)
+
+  // The step the scorer is being asked to answer right now. Steps are queued
+  // because a wicket on the last ball of an over needs three answers: who was
+  // dismissed, who comes in, and who bowls next.
+  const activeStep: ScoringStep | null = steps.length > 0 ? steps[0] : null
+  const activeKind: ActivePromptKind = activeStep?.kind ?? "none"
 
   const nextSequenceRef = useRef(1)
   const openingPromptRef = useRef("")
@@ -402,7 +413,7 @@ export default function ScoringConsole() {
     if (!innings || !inningsKey || openingPromptRef.current === inningsKey) return
     if (innings.lastSequenceNumber === 0) {
       openingPromptRef.current = inningsKey
-      setPromptKind("opening")
+      setSteps([{ kind: "opening" }])
       setAnnouncement("Choose the opening batters and bowler")
     }
   }, [innings, inningsKey])
@@ -418,7 +429,9 @@ export default function ScoringConsole() {
     const overKey = `${inningsKey}:${Math.floor(innings.legalBalls / ballsPerOver)}`
     if (overPromptRef.current === overKey) return
     overPromptRef.current = overKey
-    setPromptKind("nextBowler")
+    // The next bowler is appended to the queue: an over that ends on a wicket
+    // still has to ask who was dismissed and who comes in first.
+    setSteps((prev) => enqueueNextBowler(prev))
     setNextBowlerId(availableBowlers[0]?.id ?? "")
     setAnnouncement("Over complete — choose the next bowler")
   }, [innings, inningsKey, displayState, availableBowlers])
@@ -427,16 +440,11 @@ export default function ScoringConsole() {
     if (pendingBowlerId && currentBowler?.playerId === pendingBowlerId) setPendingBowlerId(null)
   }, [pendingBowlerId, currentBowler?.playerId])
 
-  const revertOptimistic = useCallback(
-    (event: DeliveryPayload) => {
-      setAdds((prev) => prev.filter((item) => item.clientEventId !== event.clientEventId))
-      if (pendingWicket?.clientEventId === event.clientEventId) {
-        setPendingWicket(null)
-        setPromptKind("none")
-      }
-    },
-    [pendingWicket],
-  )
+  const revertOptimistic = useCallback((event: DeliveryPayload) => {
+    setAdds((prev) => prev.filter((item) => item.clientEventId !== event.clientEventId))
+    setSteps((prev) => cancelStepsForDelivery(prev, event.clientEventId))
+    setPendingWicket((prev) => (prev?.clientEventId === event.clientEventId ? null : prev))
+  }, [])
 
   const postDelivery = useCallback(
     async (event: DeliveryPayload) => {
@@ -580,7 +588,7 @@ export default function ScoringConsole() {
       nonStrikerId: secondBatter,
       bowlerId: selectedOpeningBowler,
     })
-    setPromptKind("none")
+    setSteps([])
     setAnnouncement("Openers ready — record the first delivery")
   }
 
@@ -605,9 +613,44 @@ export default function ScoringConsole() {
     }
     setPendingWicket(event)
     setAdds((prev) => [...prev, event])
+    setSteps((prev) => enqueueWicketSteps(prev, event.clientEventId))
+    setDismissedPlayerId(striker.playerId)
+    setFielderId("")
+    setWicketRuns(0)
     setNextBatsmanId(availableBatsmen[0]?.id ?? "")
-    setPromptKind("nextBatsman")
-    setAnnouncement("Wicket — choose the next batsman")
+    setAnnouncement("Wicket — record who was out")
+  }
+
+  /** Keep the dismissal details consistent with the chosen wicket type. */
+  const changeWicketType = (value: WicketType) => {
+    setSelectedWicketType(value)
+    if (!isNonStrikerDismissalPossible(value) && dismissedPlayerId === nonStriker?.playerId) {
+      setDismissedPlayerId(striker?.playerId ?? "")
+    }
+    if (!requiresFielder(value)) setFielderId("")
+    if (!canCarryRunsOnWicketBall(value)) setWicketRuns(0)
+  }
+
+  const confirmDismissal = () => {
+    if (!pendingWicket || !dismissedPlayerId) return
+    const updated: DeliveryPayload = {
+      ...pendingWicket,
+      dismissedPlayerId,
+      wicketType: selectedWicketType,
+      fielderId: fielderId || undefined,
+      runsScored: wicketRuns,
+      commentaryText: `${playerName(dismissedPlayerId)} ${selectedWicketType
+        .replaceAll("_", " ")
+        .toLowerCase()}`,
+    }
+    setPendingWicket(updated)
+    setAdds((prev) =>
+      prev.map((event) => (event.clientEventId === updated.clientEventId ? updated : event)),
+    )
+    setSteps((prev) =>
+      completeStep(prev, { kind: "dismissal", deliveryId: updated.clientEventId }),
+    )
+    setAnnouncement(`${playerName(dismissedPlayerId)} is out — choose the next batsman`)
   }
 
   const confirmNextBatsman = () => {
@@ -622,24 +665,32 @@ export default function ScoringConsole() {
     )
     rememberPlayers(battingClubId, [nextBatsmanId])
     setPendingWicket(null)
-    setPromptKind("none")
+    setSteps((prev) =>
+      completeStep(prev, { kind: "nextBatsman", deliveryId: completed.clientEventId }),
+    )
     setNextBatsmanId("")
     postDelivery(completed)
     setAnnouncement("New batsman at the crease")
   }
 
   const cancelWicket = () => {
-    if (pendingWicket) setAdds((prev) => prev.filter((e) => e.clientEventId !== pendingWicket.clientEventId))
+    if (pendingWicket) {
+      setAdds((prev) => prev.filter((e) => e.clientEventId !== pendingWicket.clientEventId))
+      setSteps((prev) => cancelStepsForDelivery(prev, pendingWicket.clientEventId))
+    }
     setPendingWicket(null)
-    setPromptKind("none")
+    setDismissedPlayerId("")
+    setFielderId("")
+    setWicketRuns(0)
     setNextBatsmanId("")
+    setAnnouncement("Wicket cancelled")
   }
 
   const confirmNextBowler = () => {
     if (!nextBowlerId) return
     rememberPlayers(bowlingClubId, [nextBowlerId])
     setPendingBowlerId(nextBowlerId)
-    setPromptKind("none")
+    setSteps((prev) => completeStep(prev, { kind: "nextBowler" }))
     setNextBowlerId("")
     setAnnouncement("New bowler — next delivery")
   }
@@ -671,9 +722,9 @@ export default function ScoringConsole() {
   )
 
   const renderPrompt = () => {
-    if (promptKind === "none") return null
+    if (activeKind === "none") return null
 
-    if (promptKind === "opening") {
+    if (activeKind === "opening") {
       return (
         <Alert className="border-primary/30 bg-primary/5">
           <Trophy />
@@ -703,7 +754,7 @@ export default function ScoringConsole() {
               )}
             </FieldGroup>
             <div className="flex gap-2">
-              <Button variant="outline" onClick={() => setPromptKind("none")}>
+              <Button variant="outline" onClick={() => setSteps([])}>
                 Cancel
               </Button>
               <Button
@@ -723,26 +774,53 @@ export default function ScoringConsole() {
       )
     }
 
-    if (promptKind === "nextBatsman") {
+    if (activeKind === "dismissal") {
+      const nonStrikerAllowed = isNonStrikerDismissalPossible(selectedWicketType)
       return (
         <Alert className="border-primary/30 bg-primary/5">
           <User />
-          <AlertTitle>Next batsman</AlertTitle>
+          <AlertTitle>Who is out?</AlertTitle>
           <AlertDescription className="grid gap-4">
             <FieldGroup className="grid gap-3 sm:grid-cols-2">
-              {playerSelect("Next batsman", nextBatsmanId, availableBatsmen, setNextBatsmanId, "Select batsman")}
+              <Field>
+                <FieldLabel>Dismissed batter</FieldLabel>
+                <Select
+                  value={dismissedPlayerId}
+                  onValueChange={setDismissedPlayerId}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select batter" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem key="striker" value={striker?.playerId ?? ""}>
+                        Striker · {striker?.name ?? striker?.playerId ?? "Unknown"}
+                      </SelectItem>
+                      <SelectItem
+                        key="non-striker"
+                        value={nonStriker?.playerId ?? ""}
+                        disabled={!nonStrikerAllowed || !nonStriker}
+                      >
+                        Non-striker · {nonStriker?.name ?? nonStriker?.playerId ?? "Unknown"}
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {!nonStrikerAllowed && dismissedPlayerId === nonStriker?.playerId && (
+                  <p className="mt-1 text-[10px] text-muted-foreground">
+                    Only the striker can be out on this dismissal type
+                  </p>
+                )}
+              </Field>
               <Field>
                 <FieldLabel>Wicket type</FieldLabel>
-                <Select
-                  value={selectedWicketType}
-                  onValueChange={(value) => setSelectedWicketType(value as WicketType)}
-                >
+                <Select value={selectedWicketType} onValueChange={(value) => changeWicketType(value as WicketType)}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      {WICKET_TYPES.map((type) => (
+                      {ALL_WICKET_TYPES.map((type) => (
                         <SelectItem key={type} value={type}>
                           {type.replaceAll("_", " ")}
                         </SelectItem>
@@ -751,6 +829,69 @@ export default function ScoringConsole() {
                   </SelectContent>
                 </Select>
               </Field>
+              {requiresFielder(selectedWicketType) && (
+                <Field>
+                  <FieldLabel>Fielder</FieldLabel>
+                  <Select value={fielderId} onValueChange={setFielderId}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select fielder (optional)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {bowlingClubPlayers.map((player) => (
+                          <SelectItem key={player.id} value={player.id}>
+                            {player.name}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+              {canCarryRunsOnWicketBall(selectedWicketType) && (
+                <Field>
+                  <FieldLabel>Runs completed</FieldLabel>
+                  <Select value={String(wicketRuns)} onValueChange={(value) => setWicketRuns(Number(value))}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="0" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {WICKET_RUN_OPTIONS.map((runs) => (
+                          <SelectItem key={runs} value={String(runs)}>
+                            {runs}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+            </FieldGroup>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={cancelWicket}>
+                Cancel
+              </Button>
+              <Button
+                onClick={confirmDismissal}
+                disabled={!dismissedPlayerId || submitting}
+              >
+                Confirm dismissal
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )
+    }
+
+    if (activeKind === "nextBatsman") {
+      return (
+        <Alert className="border-primary/30 bg-primary/5">
+          <User />
+          <AlertTitle>Next batsman</AlertTitle>
+          <AlertDescription className="grid gap-4">
+            <FieldGroup className="grid gap-3 sm:grid-cols-2">
+              {playerSelect("Next batsman", nextBatsmanId, availableBatsmen, setNextBatsmanId, "Select batsman")}
             </FieldGroup>
             <div className="flex gap-2">
               <Button variant="outline" onClick={cancelWicket}>
@@ -772,7 +913,7 @@ export default function ScoringConsole() {
         <AlertDescription className="grid gap-4">
           {playerSelect("Next bowler", nextBowlerId, availableBowlers, setNextBowlerId, "Select bowler")}
           <div className="flex gap-2">
-            <Button variant="outline" onClick={() => setPromptKind("none")}>
+            <Button variant="outline" onClick={() => setSteps((prev) => prev.filter((step) => step.kind !== "nextBowler"))}>
               Cancel
             </Button>
             <Button onClick={confirmNextBowler} disabled={!nextBowlerId || submitting}>
@@ -989,7 +1130,7 @@ export default function ScoringConsole() {
                     className="h-16 min-w-0 px-1 text-xl font-bold sm:h-20 sm:text-2xl"
                     variant={runs === 6 ? "destructive" : runs >= 4 ? "secondary" : "default"}
                     onClick={() => recordDelivery({ runsScored: runs })}
-                    disabled={!canScore || promptKind !== "none"}
+                    disabled={!canScore || activeKind !== "none"}
                     aria-label={`Record ${runs} ${runs === 1 ? "run" : "runs"}`}
                   >
                     {runs}
@@ -1004,7 +1145,7 @@ export default function ScoringConsole() {
                     variant="outline"
                     className="h-14"
                     onClick={() => recordDelivery({ runsScored: 0, extraType: "WIDE", extraRuns: 1 })}
-                    disabled={!canScore || promptKind !== "none"}
+                    disabled={!canScore || activeKind !== "none"}
                     aria-label="Record wide, one extra run"
                   >
                     Wide +1
@@ -1013,7 +1154,7 @@ export default function ScoringConsole() {
                     variant="outline"
                     className="h-14"
                     onClick={() => recordDelivery({ runsScored: 0, extraType: "NO_BALL", extraRuns: 1 })}
-                    disabled={!canScore || promptKind !== "none"}
+                    disabled={!canScore || activeKind !== "none"}
                     aria-label="Record no ball, one extra run"
                   >
                     No ball +1
@@ -1022,7 +1163,7 @@ export default function ScoringConsole() {
                     variant="outline"
                     className="h-14"
                     onClick={() => recordDelivery({ runsScored: 0, extraType: "BYE", extraRuns: 1 })}
-                    disabled={!canScore || promptKind !== "none"}
+                    disabled={!canScore || activeKind !== "none"}
                     aria-label="Record bye, one extra run"
                   >
                     Bye +1
@@ -1031,7 +1172,7 @@ export default function ScoringConsole() {
                     variant="outline"
                     className="h-14"
                     onClick={() => recordDelivery({ runsScored: 0, extraType: "LEG_BYE", extraRuns: 1 })}
-                    disabled={!canScore || promptKind !== "none"}
+                    disabled={!canScore || activeKind !== "none"}
                     aria-label="Record leg bye, one extra run"
                   >
                     Leg bye +1
@@ -1043,7 +1184,7 @@ export default function ScoringConsole() {
                 variant="destructive"
                 className="h-14 w-full text-base"
                 onClick={openWicket}
-                disabled={!canScore || promptKind !== "none" || availableBatsmen.length === 0}
+                disabled={!canScore || activeKind !== "none" || availableBatsmen.length === 0}
               >
                 Record wicket
               </Button>

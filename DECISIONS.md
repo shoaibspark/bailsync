@@ -40,3 +40,19 @@
 
 ## Prisma version
 - Prisma 6 used (Prisma 7 removed `url` from schema.prisma and requires `prisma.config.ts`, adding complexity not needed here).
+
+## Scoring prompt state machine
+- Replaced the single `promptKind` ("none" | "opening" | "nextBatsman" | "nextBowler") with an ordered step queue (`src/lib/cricket-engine/scoring-flow.ts`): `dismissal → nextBatsman → nextBowler`.
+- Reason: a wicket on the last ball of an over needs three answers (who was out, who comes in, who bowls next). A single prompt slot made the later answers overwrite the earlier one. The queue is pure and exhaustively unit-tested.
+- The dismissal step lets the scorer choose striker *or* non-striker (run-out/retired/obstructing/timeout allow the non-striker), wicket type (all 10 engine types), fielder (catch/run-out/stumping), and runs completed on the wicket ball (run-out only).
+- All recording is blocked while any step is pending (prevents recording the next over with the old bowler).
+
+## Scoring sequence allocation (server)
+- Sequence numbers are allocated inside the `INSERT ... SELECT MAX(sequenceNumber)+1` statement (same statement as the insert), with a bounded conflict retry (8 attempts) on P2002/23505.
+- Reason: a per-innings advisory lock (`pg_advisory_xact_lock`) held across the interactive transaction starved the 3-connection Prisma pool over the remote (~300ms RTT) database, causing P2028 "Unable to start a transaction" and 500s under concurrent rapid taps. The lock-free atomic allocation + bounded retry records every rapid delivery without 409s.
+- A replayed `clientEventId` returns the stored row as a duplicate (200) instead of a conflict: the pre-check handles the common case; the P2002-on-clientEventId path handles the concurrent-replay race.
+
+## Combobox dialog portal
+- `MultiSelectCombobox` accepts an optional `portalContainer` prop (element or ref) that is passed to Base UI's `ComboboxContent` as the `container` for the popup `Portal`.
+- Reason: a modal Radix dialog sets `pointer-events: none` on `<body>`, which blocks a Base UI popup portaled to `<body>`. Portaling the popup into the dialog content keeps it clickable and inside the dialog's focus scope. `undefined` (not `null`) means `<body>`; explicit `null` means "unresolved" and renders nothing.
+- The ref-mutation approach (`anchor.current = node`) was rejected because the React Compiler forbids modifying hook-returned values outside their constructor hook.
