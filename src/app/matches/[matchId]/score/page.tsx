@@ -779,9 +779,26 @@ export default function ScoringConsole() {
       return (
         <Alert className="border-primary/30 bg-primary/5">
           <User />
-          <AlertTitle>Who is out?</AlertTitle>
+          <AlertTitle>Wicket type</AlertTitle>
           <AlertDescription className="grid gap-4">
             <FieldGroup className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel>Wicket type</FieldLabel>
+                <Select value={selectedWicketType} onValueChange={(value) => changeWicketType(value as WicketType)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {ALL_WICKET_TYPES.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {type.replaceAll("_", " ")}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
               <Field>
                 <FieldLabel>Dismissed batter</FieldLabel>
                 <Select
@@ -811,23 +828,6 @@ export default function ScoringConsole() {
                     Only the striker can be out on this dismissal type
                   </p>
                 )}
-              </Field>
-              <Field>
-                <FieldLabel>Wicket type</FieldLabel>
-                <Select value={selectedWicketType} onValueChange={(value) => changeWicketType(value as WicketType)}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {ALL_WICKET_TYPES.map((type) => (
-                        <SelectItem key={type} value={type}>
-                          {type.replaceAll("_", " ")}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
               </Field>
               {requiresFielder(selectedWicketType) && (
                 <Field>

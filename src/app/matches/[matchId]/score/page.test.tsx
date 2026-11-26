@@ -172,9 +172,9 @@ describe("ScoringConsole headless — all ball possibilities", () => {
     await user.click(screen.getAllByRole("button", { name: "Record 2 runs" })[0])
     await user.click(screen.getAllByRole("button", { name: "Record wicket" })[0])
 
-    const dismissalAlert = alertWithText("Who is out?")
+    const dismissalAlert = alertWithText("Wicket type")
     const combos = within(dismissalAlert).getAllByRole("combobox")
-    await user.click(combos[0]) // dismissed batter combobox
+    await user.click(combos[1]) // dismissed batter combobox
     const options = screen.getAllByRole("option")
     expect(options.find((o) => o.textContent.startsWith("Non-striker ·"))!.getAttribute("aria-disabled")).toBe("true")
     await user.click(options.find((o) => o.textContent.startsWith("Striker ·"))!)
@@ -196,12 +196,12 @@ describe("ScoringConsole headless — all ball possibilities", () => {
     await user.click(screen.getAllByRole("button", { name: "Record 1 run" })[0])
     await user.click(screen.getAllByRole("button", { name: "Record wicket" })[0])
 
-    const dismissalAlert = alertWithText("Who is out?")
+    const dismissalAlert = alertWithText("Wicket type")
     const combos = within(dismissalAlert).getAllByRole("combobox")
-    await user.click(combos[1]) // wicket type
+    await user.click(combos[0]) // wicket type
     await user.click(screen.getByRole("option", { name: "RUN OUT" }))
     const combos2 = within(dismissalAlert).getAllByRole("combobox")
-    await user.click(combos2[0]) // dismissed batter combobox
+    await user.click(combos2[1]) // dismissed batter combobox
     const options = screen.getAllByRole("option")
     expect(options.find((o) => o.textContent.startsWith("Non-striker ·"))!.getAttribute("aria-disabled")).not.toBe("true")
     await user.click(options.find((o) => o.textContent.startsWith("Non-striker ·"))!)
