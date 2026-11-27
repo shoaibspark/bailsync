@@ -107,18 +107,18 @@ export default function MatchSetupPage() {
   const bowlingClub = battingClub.id === match.homeClub.id ? match.awayClub : match.homeClub
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-4 sm:px-6 sm:py-9 lg:px-8">
-      <Button asChild variant="ghost" size="sm" className="mb-5 -ml-2">
+    <div className="mx-auto w-full max-w-5xl px-3 py-4 sm:px-6 sm:py-9 lg:px-8">
+      <Button asChild variant="ghost" size="sm" className="mb-4 -ml-2 sm:mb-5">
         <Link href={`/matches/${matchId}`}><ArrowLeft />Back to match</Link>
       </Button>
-      <div className="mb-7">
+      <div className="mb-5 sm:mb-7">
         <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-primary sm:text-xs">
           <ShieldCheck className="size-4" /> Match setup
         </div>
         <h1 className="text-lg font-bold tracking-tight sm:text-3xl sm:text-4xl">
           {match.homeClub.name} vs {match.awayClub.name}
         </h1>
-        <p className="mt-2 text-muted-foreground">
+        <p className="mt-2 text-sm text-muted-foreground sm:text-base">
           Record the toss, confirm the basics, then start scoring. Players are chosen as the game unfolds.
         </p>
       </div>
@@ -173,7 +173,7 @@ export default function MatchSetupPage() {
                   ))}
                 </div>
               </div>
-              <div className="pt-2 rounded-lg border bg-muted/50 p-4">
+              <div className="rounded-lg border bg-muted/50 p-4">
                 <p className="text-sm font-semibold">{battingClub.shortName || battingClub.name} bats first</p>
                 <p className="text-xs text-muted-foreground">
                   {bowlingClub.shortName || bowlingClub.name} bowls first
@@ -187,7 +187,7 @@ export default function MatchSetupPage() {
               <CardTitle>Match rules</CardTitle>
               <CardDescription>Overs and bowler limits for this innings.</CardDescription>
             </CardHeader>
-            <CardContent className="grid grid-cols-2 gap-4">
+            <CardContent className="grid gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-2">
                 <Label htmlFor="setup-overs">Overs per innings</Label>
                 <Input
@@ -222,7 +222,9 @@ export default function MatchSetupPage() {
           </p>
         </div>
 
-        <div className="grid gap-5">
+        {/* The page header already names both sides; these summaries only fill
+            the wide-screen column, so phones skip them. */}
+        <div className="hidden gap-5 lg:grid">
           <Card>
             <CardHeader>
               <CardTitle>{match.homeClub.name}</CardTitle>

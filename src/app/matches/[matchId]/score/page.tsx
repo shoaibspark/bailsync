@@ -1108,10 +1108,10 @@ export default function ScoringConsole() {
   const canScore = !submitting && Boolean(striker && nonStriker && effectiveBowlerId)
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-6 max-[374px]:px-1 sm:px-6 lg:py-8">
-      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+    <div className="mx-auto w-full max-w-7xl px-3 py-4 max-[374px]:px-2 sm:px-6 sm:py-6 lg:py-8">
+      <div className="mb-4 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-balance break-words text-lg font-bold tracking-tight sm:text-3xl">
+          <h1 className="text-balance break-words text-base font-bold tracking-tight sm:text-3xl">
             {innings.battingClubName} vs {innings.bowlingClubName}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -1147,8 +1147,8 @@ export default function ScoringConsole() {
               </div>
             </div>
           </CardHeader>
-          <CardContent className="grid gap-3 p-4 max-[374px]:p-1 sm:p-6">
-            <div className="flex items-end justify-between gap-3">
+          <CardContent className="grid gap-3 p-3 max-[374px]:p-2 sm:gap-4 sm:p-6">
+            <div className="grid gap-3 sm:flex sm:items-end sm:justify-between">
               <div className="min-w-0">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
                   Innings {innings.inningsNumber}
@@ -1194,30 +1194,30 @@ export default function ScoringConsole() {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <div className="min-w-0 rounded-md border bg-muted/20 p-2">
-                <p className="flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   <BatIcon className="size-3" />
                   Striker
                 </p>
-                <p className="mt-0.5 truncate text-xs font-semibold">{striker?.name ?? "—"}</p>
-                <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
+                <p className="mt-0.5 truncate text-sm font-semibold sm:text-xs">{striker?.name ?? "—"}</p>
+                <p className="mt-0.5 truncate text-[11px] text-muted-foreground sm:text-[10px]">
                   {striker ? `${striker.runs} (${striker.balls}) · SR ${formatStrikeRate(striker.runs, striker.balls)}` : "Pick an opener"}
                 </p>
               </div>
               <div className="min-w-0 rounded-md border bg-muted/20 p-2">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Non-striker</p>
-                <p className="mt-0.5 truncate text-xs font-semibold">{nonStriker?.name ?? "—"}</p>
-                <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Non-striker</p>
+                <p className="mt-0.5 truncate text-sm font-semibold sm:text-xs">{nonStriker?.name ?? "—"}</p>
+                <p className="mt-0.5 truncate text-[11px] text-muted-foreground sm:text-[10px]">
                   {nonStriker ? `${nonStriker.runs} (${nonStriker.balls}) · SR ${formatStrikeRate(nonStriker.runs, nonStriker.balls)}` : "Pick an opener"}
                 </p>
               </div>
-              <div className="min-w-0 rounded-md border bg-muted/20 p-2">
-                <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Bowler</p>
-                <p className="mt-0.5 truncate text-xs font-semibold">
+              <div className="col-span-2 min-w-0 rounded-md border bg-muted/20 p-2 sm:col-span-1">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Bowler</p>
+                <p className="mt-0.5 truncate text-sm font-semibold sm:text-xs">
                   {effectiveBowlerId ? playerName(effectiveBowlerId) : "Pick bowler"}
                 </p>
-                <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
+                <p className="mt-0.5 truncate text-[11px] text-muted-foreground sm:text-[10px]">
                   {displayBowler
                     ? `${displayBowler.overs} ov · ${displayBowler.maidens} maid · ${displayBowler.runsConceded} runs · ${displayBowler.wickets} wkts`
                     : "No figures yet"}
@@ -1225,7 +1225,7 @@ export default function ScoringConsole() {
               </div>
             </div>
 
-            <div className="grid gap-3 border-t pt-3">
+            <div className="grid gap-4 border-t pt-3">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold">Record delivery</p>
@@ -1239,20 +1239,25 @@ export default function ScoringConsole() {
 
               {renderPrompt()}
 
-              <div className="grid grid-cols-6 gap-1.5 max-[374px]:gap-1 sm:gap-3">
-                {RUN_OPTIONS.map((runs) => (
-                  <Button
-                    key={runs}
-                    type="button"
-                    className="h-16 min-w-0 px-1 text-xl font-bold sm:h-20 sm:text-2xl"
-                    variant={runs === 6 ? "destructive" : runs >= 4 ? "secondary" : "default"}
-                    onClick={() => recordDelivery({ runsScored: runs })}
-                    disabled={!canScore || activeKind !== "none"}
-                    aria-label={`Record ${runs} ${runs === 1 ? "run" : "runs"}`}
-                  >
-                    {runs}
-                  </Button>
-                ))}
+              <div className="grid gap-2">
+                <p className="text-xs font-semibold text-muted-foreground sm:hidden">Runs</p>
+                {/* Two rows on phones so every run button is a comfortable
+                    thumb target; one row of six from tablet up. */}
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 sm:gap-3">
+                  {RUN_OPTIONS.map((runs) => (
+                    <Button
+                      key={runs}
+                      type="button"
+                      className="h-14 min-w-0 px-1 text-2xl font-bold sm:h-20"
+                      variant={runs === 6 ? "destructive" : runs >= 4 ? "secondary" : "default"}
+                      onClick={() => recordDelivery({ runsScored: runs })}
+                      disabled={!canScore || activeKind !== "none"}
+                      aria-label={`Record ${runs} ${runs === 1 ? "run" : "runs"}`}
+                    >
+                      {runs}
+                    </Button>
+                  ))}
+                </div>
               </div>
 
               <div>
@@ -1327,7 +1332,9 @@ export default function ScoringConsole() {
           </CardContent>
         </Card>
 
-        <Card className="overflow-hidden lg:col-start-1">
+        {/* The live-score strip above already shows all three players on phones,
+            so the detailed card is desktop-only to keep mobile scrolling short. */}
+        <Card className="hidden overflow-hidden lg:col-start-1 lg:block">
           <CardHeader className="border-b bg-muted/30 px-4 py-4 sm:px-6">
             <CardTitle>Players</CardTitle>
             <CardDescription className="mt-1">
