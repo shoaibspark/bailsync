@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { FloatingActionButton } from "@/components/floating-action"
 import { TablePagination } from "@/components/table-pagination"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
 import { ListSkeleton } from "@/components/list-skeleton"
@@ -222,7 +223,7 @@ export default function ClubsPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-8 lg:px-8">
+    <div className="mx-auto w-full max-w-7xl px-3 py-4 pb-24 max-[374px]:px-2 sm:px-6 sm:py-8 lg:px-8">
       <div className="mb-4 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-primary sm:text-xs">
@@ -236,14 +237,14 @@ export default function ClubsPage() {
           </div>
           <p className="mt-1 max-w-2xl text-xs text-muted-foreground sm:text-sm sm:text-base">Manage the teams taking part in your fixtures and tournaments.</p>
         </div>
-        <Button onClick={() => setOpen((current) => !current)} disabled={!canCreate} className="h-8 w-full text-xs sm:h-9 sm:w-auto sm:text-sm">
+        <Button onClick={() => setOpen((current) => !current)} disabled={!canCreate} className="hidden sm:inline-flex sm:h-9 sm:w-auto">
           {open ? <X /> : <Plus />}
           {open ? "Close" : "Add club"}
         </Button>
       </div>
 
       {open && canCreate && (
-        <Card className="mb-6 border-primary/20 bg-primary/[0.03]">
+        <Card id="club-create" className="mb-6 scroll-mt-20 border-primary/20 bg-primary/[0.03]">
           <CardHeader>
             <CardTitle>Register a new club</CardTitle>
             <CardDescription>Add the full name, a short scorecard label, and the home city.</CardDescription>
@@ -264,7 +265,7 @@ export default function ClubsPage() {
                 <Label htmlFor="club-city">City</Label>
                 <Input id="club-city" placeholder="London" {...form.register("city")} />
               </div>
-              <Button type="submit" className="h-8 text-xs sm:h-9 sm:text-sm" disabled={submitting}>
+              <Button type="submit" className="h-10 w-full text-sm sm:h-9 sm:w-auto" disabled={submitting}>
                 {submitting && <LoaderCircle className="animate-spin" />}
                 Create club
               </Button>
@@ -315,7 +316,7 @@ export default function ClubsPage() {
               setPage(1)
             }}
             placeholder="Search clubs"
-            className="h-8 pl-8 text-xs sm:h-9 sm:pl-9 sm:text-sm"
+            className="h-10 pl-9 text-sm sm:h-9 sm:pl-9"
             aria-label="Search clubs"
           />
         </div>
@@ -480,6 +481,24 @@ export default function ClubsPage() {
           </Card>
         </>
       )}
+      <FloatingActionButton
+        className={selected.length > 0 ? "hidden" : undefined}
+        aria-label={open ? "Close the new club form" : "Add club"}
+        aria-expanded={open}
+        aria-controls="club-create"
+        disabled={!canCreate}
+        onClick={() => {
+          const next = !open
+          setOpen(next)
+          if (next) {
+            window.setTimeout(() => {
+              document.getElementById("club-create")?.scrollIntoView({ behavior: "smooth", block: "start" })
+            }, 60)
+          }
+        }}
+      >
+        {open ? <X /> : <Plus />}
+      </FloatingActionButton>
       <ConfirmDialog
         open={deleteRequest !== null}
         onOpenChange={(open) => {

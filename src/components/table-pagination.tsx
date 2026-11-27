@@ -1,5 +1,7 @@
 "use client"
 
+import { ChevronLeft, ChevronRight } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import {
   Pagination,
   PaginationContent,
@@ -59,7 +61,32 @@ export function TablePagination({
           </Select>
         )}
       </div>
-      <Pagination className="justify-start sm:justify-end">
+      <div className="flex items-center justify-between gap-2 sm:hidden">
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-10 px-3"
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+        >
+          <ChevronLeft data-icon="inline-start" />
+          Prev
+        </Button>
+        <span className="text-sm text-muted-foreground">
+          Page <span className="font-medium text-foreground">{page}</span> of {pageCount}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-10 px-3"
+          disabled={page >= pageCount}
+          onClick={() => onPageChange(page + 1)}
+        >
+          Next
+          <ChevronRight data-icon="inline-end" />
+        </Button>
+      </div>
+      <Pagination className="hidden justify-start sm:flex sm:justify-end">
         <PaginationContent>
           <PaginationItem>
             <PaginationPrevious

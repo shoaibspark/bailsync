@@ -8,13 +8,14 @@ import { CalendarDays, LoaderCircle, MapPin, Plus, Radio, Search, Trash2, Trophy
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent } from "@/components/ui/card"
-import { Item, ItemActions } from "@/components/ui/item"
+import { Item } from "@/components/ui/item"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { TablePagination } from "@/components/table-pagination"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { FloatingActionLink } from "@/components/floating-action"
 import { ListSkeleton } from "@/components/list-skeleton"
 import { apiJson } from "@/lib/api-client"
 import { useCachedData } from "@/hooks/use-cached-data"
@@ -162,7 +163,7 @@ export default function MatchesPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-8 lg:px-8">
+    <div className="mx-auto w-full max-w-7xl px-3 py-4 pb-24 max-[374px]:px-2 sm:px-6 sm:py-8 lg:px-8">
       <div className="mb-4 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-primary sm:text-xs">
@@ -175,11 +176,11 @@ export default function MatchesPage() {
           <p className="mt-1 max-w-2xl text-xs text-muted-foreground sm:text-sm sm:text-base">Follow every fixture from toss to result, or start a new match.</p>
         </div>
         {sessionLoading || !canManage ? (
-          <Button disabled aria-hidden={sessionLoading || undefined} className="h-8 w-full text-xs sm:h-9 sm:w-auto sm:text-sm">
+          <Button disabled aria-hidden={sessionLoading || undefined} className="hidden sm:inline-flex sm:h-9 sm:w-auto">
             <Plus className={cn(sessionLoading && "opacity-0")} />New match
           </Button>
         ) : (
-          <Button asChild className="h-8 w-full text-xs sm:h-9 sm:w-auto sm:text-sm">
+          <Button asChild className="hidden sm:inline-flex sm:h-9 sm:w-auto">
             <Link href="/matches/new"><Plus />New match</Link>
           </Button>
         )}
@@ -197,7 +198,7 @@ export default function MatchesPage() {
                 setFilter(item)
                 setPage(1)
               }}
-              className={`h-7 shrink-0 rounded-full border px-2.5 text-[11px] font-semibold sm:h-8 sm:px-3 sm:text-xs transition-colors ${filter === item ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground hover:bg-muted hover:text-foreground"}`}
+              className={`h-9 shrink-0 rounded-full border px-3 text-xs font-semibold transition-colors sm:h-8 sm:px-3 sm:text-xs ${filter === item ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground hover:bg-muted hover:text-foreground"}`}
             >
               {item === "ALL" ? "All matches" : item === "LIVE" ? "Live" : item === "SCHEDULED" ? "Upcoming" : "Completed"}
             </button>
@@ -212,7 +213,7 @@ export default function MatchesPage() {
               setPage(1)
             }}
             placeholder="Search fixtures"
-            className="h-8 pl-8 text-xs sm:h-9 sm:pl-9 sm:text-sm"
+            className="h-10 pl-9 text-sm sm:h-9 sm:pl-9"
             aria-label="Search matches"
           />
         </div>
@@ -255,12 +256,12 @@ export default function MatchesPage() {
                     if (selectionMode) toggleOne(match.id)
                   }}
                   className={cn(
-                    "relative flex-col gap-1.5 py-2",
+                    "relative flex-col items-stretch gap-0 p-0",
                     isSelected && "border-primary ring-2 ring-primary",
                   )}
                 >
                   {selectionMode && (
-                    <span className="absolute right-2 top-2">
+                    <span className="absolute right-2 top-2 z-10">
                       <SelectionCheck checked={isSelected} />
                     </span>
                   )}
@@ -269,40 +270,43 @@ export default function MatchesPage() {
                     onClick={(event) => {
                       if (selectionMode) event.preventDefault()
                     }}
-                    className="block w-full"
+                    className="flex w-full flex-col gap-2 p-3"
                   >
-                    <div className="mb-1 flex items-center justify-between gap-2 pr-6">
-                      <Badge variant={statusVariant(match.status)} className="px-1.5 py-0 text-[10px]">
+                    <div className="flex min-w-0 items-center gap-2 pr-9">
+                      <Badge variant={statusVariant(match.status)} className="shrink-0 gap-1 px-1.5 py-0 text-[10px] uppercase tracking-wide">
                         {match.status === "LIVE" && <Radio className="size-3 animate-pulse" />}
                         {match.status.replace("_", " ")}
                       </Badge>
-                      <span className="truncate text-[11px] text-muted-foreground">{match.tournament?.name ?? "Friendly"}</span>
+                      <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+                        {match.tournament?.name ?? "Friendly"}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[13px]">
-                      <span className="min-w-0 flex-1 truncate font-semibold">{match.homeClub?.shortName || match.homeClub?.name || "Home"}</span>
-                      <span className="text-[10px] font-bold uppercase text-muted-foreground">vs</span>
-                      <span className="min-w-0 flex-1 truncate text-right font-semibold">{match.awayClub?.shortName || match.awayClub?.name || "Away"}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold">
+                        {match.homeClub?.shortName || match.homeClub?.name || "Home"}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">vs</span>
+                      <span className="min-w-0 flex-1 truncate text-right text-sm font-semibold">
+                        {match.awayClub?.shortName || match.awayClub?.name || "Away"}
+                      </span>
                     </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-                      <span className="inline-flex items-center gap-1"><MapPin className="size-3" />{match.venue || "Venue TBC"}</span>
-                      <span className="inline-flex items-center gap-1"><CalendarDays className="size-3" />{match.scheduledAt ? new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date(match.scheduledAt)) : "Schedule pending"}</span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2 text-[11px] text-muted-foreground">
+                      <span className="inline-flex min-w-0 items-center gap-1"><MapPin className="size-3 shrink-0" /><span className="truncate">{match.venue || "Venue TBC"}</span></span>
+                      <span className="inline-flex items-center gap-1"><CalendarDays className="size-3 shrink-0" />{match.scheduledAt ? new Intl.DateTimeFormat("en", { dateStyle: "medium" }).format(new Date(match.scheduledAt)) : "Schedule pending"}</span>
                     </div>
-                    {match.resultSummary && <p className="mt-1 text-xs font-semibold text-foreground">{match.resultSummary}</p>}
+                    {match.resultSummary && <p className="text-xs font-semibold text-foreground">{match.resultSummary}</p>}
                   </Link>
-                  {sessionLoading ? (
-                    <ItemActions className="justify-end">
-                      <Button variant="ghost" size="sm" className="h-7 text-xs text-destructive hover:text-destructive" disabled aria-hidden="true">
-                        <Trash2 className="opacity-0" />
-                        <span className="invisible">Delete</span>
-                      </Button>
-                    </ItemActions>
-                  ) : canDeleteMatch(match) && (
-                    <ItemActions className="justify-end">
-                      <Button variant="ghost" size="sm" className="h-7 text-xs text-destructive hover:text-destructive" onClick={() => deleteMatch(match)} disabled={deletingId === match.id} aria-label={`Delete ${match.homeClub?.name ?? "match"} versus ${match.awayClub?.name ?? "match"}`}>
-                        {deletingId === match.id ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
-                        Delete
-                      </Button>
-                    </ItemActions>
+                  {canDeleteMatch(match) && !selectionMode && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="absolute right-0.5 top-0.5 text-muted-foreground hover:text-destructive"
+                      onClick={() => deleteMatch(match)}
+                      disabled={deletingId === match.id || sessionLoading}
+                      aria-label={`Delete ${match.homeClub?.name ?? "match"} versus ${match.awayClub?.name ?? "match"}`}
+                    >
+                      {deletingId === match.id ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
+                    </Button>
                   )}
                 </Item>
               )
@@ -385,6 +389,15 @@ export default function MatchesPage() {
             />
           </div>
         </>
+      )}
+      {canManage && !sessionLoading && (
+        <FloatingActionLink
+          href="/matches/new"
+          aria-label="New match"
+          className={selected.length > 0 ? "hidden" : undefined}
+        >
+          <Plus />
+        </FloatingActionLink>
       )}
       <ConfirmDialog
         open={deleteRequest !== null}

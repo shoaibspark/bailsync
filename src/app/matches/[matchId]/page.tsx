@@ -188,7 +188,7 @@ export default function MatchPage() {
   if (!state) {
     if (isLoading) {
       return (
-        <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-8 lg:px-8">
+        <div className="mx-auto w-full max-w-7xl px-3 py-4 max-[374px]:px-2 sm:px-6 sm:py-8 lg:px-8">
           {/* Header section */}
           <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
@@ -320,7 +320,7 @@ export default function MatchPage() {
   const recentBalls = innings?.oversTimeline.flatMap((over) => over.balls).slice(-30).reverse() ?? []
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-8 lg:px-8">
+    <div className="mx-auto w-full max-w-7xl px-3 py-4 max-[374px]:px-2 sm:px-6 sm:py-8 lg:px-8">
       <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <div className="mb-2 flex flex-wrap items-center gap-2">

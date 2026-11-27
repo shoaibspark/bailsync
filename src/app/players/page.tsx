@@ -21,6 +21,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { DateRangePicker, type DateRange } from "@/components/date-range-picker"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { FloatingActionButton } from "@/components/floating-action"
 import { TablePagination } from "@/components/table-pagination"
 import { apiJson } from "@/lib/api-client"
 import { useCachedData } from "@/hooks/use-cached-data"
@@ -282,7 +283,7 @@ export default function PlayersPage() {
   const rangeActive = Boolean(range.from || range.to)
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-8 lg:px-8">
+    <div className="mx-auto w-full max-w-7xl px-3 py-4 pb-24 max-[374px]:px-2 sm:px-6 sm:py-8 lg:px-8">
       <div className="mb-4 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-primary sm:text-xs"><UsersRound className="size-4" /> Player registry</div>
@@ -292,11 +293,11 @@ export default function PlayersPage() {
           </div>
           <p className="mt-1 max-w-2xl text-xs text-muted-foreground sm:text-sm sm:text-base">Manage club rosters, compare form over a date range, and keep player profiles ready for match selection.</p>
         </div>
-        <Button onClick={() => setOpen((current) => !current)} disabled={!canManage} className="h-8 w-full text-xs sm:h-9 sm:w-auto sm:text-sm">{open ? <X /> : <Plus />}{open ? "Close" : "Add player"}</Button>
+        <Button onClick={() => setOpen((current) => !current)} disabled={!canManage} className="hidden sm:inline-flex sm:h-9 sm:w-auto">{open ? <X /> : <Plus />}{open ? "Close" : "Add player"}</Button>
       </div>
 
       {open && canManage && (
-        <Card className="mb-6 border-primary/20 bg-primary/[0.03]">
+        <Card id="player-create" className="mb-6 scroll-mt-20 border-primary/20 bg-primary/[0.03]">
           <CardHeader><CardTitle>Register a player</CardTitle><CardDescription>Add a player to a club roster. Jersey numbers must be unique within that club.</CardDescription></CardHeader>
           <CardContent>
             <form onSubmit={form.handleSubmit(onSubmit)} className="grid gap-5 lg:grid-cols-[1fr_1.2fr_0.7fr_1fr_auto] lg:items-end">
@@ -332,7 +333,7 @@ export default function PlayersPage() {
               <div className="flex flex-col gap-2"><Label htmlFor="player-name">Player name</Label><Input id="player-name" placeholder="J. Taylor" aria-invalid={Boolean(form.formState.errors.name)} {...form.register("name")} />{form.formState.errors.name && <p className="text-sm text-destructive">{form.formState.errors.name.message}</p>}</div>
               <div className="flex flex-col gap-2"><Label htmlFor="jersey-number">Jersey no.</Label><Input id="jersey-number" type="number" min={0} max={99} aria-invalid={Boolean(form.formState.errors.jerseyNumber)} {...form.register("jerseyNumber", { valueAsNumber: true })} />{form.formState.errors.jerseyNumber && <p className="text-sm text-destructive">{form.formState.errors.jerseyNumber.message}</p>}</div>
               <div className="flex flex-col gap-2"><Label>Role</Label><Controller control={form.control} name="role" render={({ field }) => <Select value={field.value} onValueChange={field.onChange}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem value="BATTER">Batter</SelectItem><SelectItem value="BOWLER">Bowler</SelectItem><SelectItem value="ALL_ROUNDER">All-rounder</SelectItem><SelectItem value="WICKET_KEEPER">Wicketkeeper</SelectItem></SelectGroup></SelectContent></Select>} /></div>
-              <Button type="submit" disabled={submitting}>{submitting && <LoaderCircle className="animate-spin" />}Add player</Button>
+              <Button type="submit" className="h-10 w-full text-sm sm:h-9 sm:w-auto" disabled={submitting}>{submitting && <LoaderCircle className="animate-spin" />}Add player</Button>
             </form>
           </CardContent>
         </Card>
@@ -382,8 +383,8 @@ export default function PlayersPage() {
 
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex gap-2 overflow-x-auto pb-1 lg:pb-0">
-          <button type="button" onClick={() => setClubFilter("ALL")} className={`h-7 shrink-0 rounded-full border px-2.5 text-[11px] font-semibold sm:h-8 sm:px-3 sm:text-xs ${clubFilter === "ALL" ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground"}`}>All clubs</button>
-          {clubs.map((club) => <button key={club.id} type="button" onClick={() => setClubFilter(club.id)} className={`h-7 shrink-0 rounded-full border px-2.5 text-[11px] font-semibold sm:h-8 sm:px-3 sm:text-xs ${clubFilter === club.id ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground"}`}>{club.name}</button>)}
+          <button type="button" onClick={() => setClubFilter("ALL")} className={`h-9 shrink-0 rounded-full border px-3 text-xs font-semibold sm:h-8 sm:px-3 sm:text-xs ${clubFilter === "ALL" ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground"}`}>All clubs</button>
+          {clubs.map((club) => <button key={club.id} type="button" onClick={() => setClubFilter(club.id)} className={`h-9 shrink-0 rounded-full border px-3 text-xs font-semibold sm:h-8 sm:px-3 sm:text-xs ${clubFilter === club.id ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground"}`}>{club.name}</button>)}
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="relative w-full sm:max-w-xs">
@@ -395,7 +396,7 @@ export default function PlayersPage() {
                 setPage(1)
               }}
               placeholder="Search players"
-              className="h-8 pl-8 text-xs sm:h-9 sm:pl-9 sm:text-sm"
+              className="h-10 pl-9 text-sm sm:h-9 sm:pl-9"
               aria-label="Search players"
             />
           </div>
@@ -611,6 +612,24 @@ export default function PlayersPage() {
           </Card>
         </>
       )}
+      <FloatingActionButton
+        className={selected.length > 0 ? "hidden" : undefined}
+        aria-label={open ? "Close the new player form" : "Add player"}
+        aria-expanded={open}
+        aria-controls="player-create"
+        disabled={!canManage}
+        onClick={() => {
+          const next = !open
+          setOpen(next)
+          if (next) {
+            window.setTimeout(() => {
+              document.getElementById("player-create")?.scrollIntoView({ behavior: "smooth", block: "start" })
+            }, 60)
+          }
+        }}
+      >
+        {open ? <X /> : <Plus />}
+      </FloatingActionButton>
       <ConfirmDialog
         open={deleteRequest !== null}
         onOpenChange={(open) => {

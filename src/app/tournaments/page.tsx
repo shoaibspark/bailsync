@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { TablePagination } from "@/components/table-pagination"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { FloatingActionButton } from "@/components/floating-action"
 import { ListSkeleton } from "@/components/list-skeleton"
 import { apiJson } from "@/lib/api-client"
 import { useCachedData } from "@/hooks/use-cached-data"
@@ -245,7 +246,7 @@ export default function TournamentsPage() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-8 lg:px-8">
+    <div className="mx-auto w-full max-w-7xl px-3 py-4 pb-24 max-[374px]:px-2 sm:px-6 sm:py-8 lg:px-8">
       <div className="mb-4 flex flex-col gap-3 sm:mb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-primary sm:text-xs">
@@ -259,14 +260,14 @@ export default function TournamentsPage() {
           </div>
           <p className="mt-1 max-w-2xl text-xs text-muted-foreground sm:text-sm sm:text-base">Set the format and scoring rules for every fixture in an event.</p>
         </div>
-        <Button onClick={() => setOpen((current) => !current)} disabled={!canManage} className="h-8 w-full text-xs sm:h-9 sm:w-auto sm:text-sm">
+        <Button onClick={() => setOpen((current) => !current)} disabled={!canManage} className="hidden sm:inline-flex sm:h-9 sm:w-auto">
           {open ? <X /> : <Plus />}
           {open ? "Close" : "Create tournament"}
         </Button>
       </div>
 
       {open && canManage && (
-        <Card className="mb-6 border-primary/20 bg-primary/[0.03]">
+        <Card id="tournament-create" className="mb-6 scroll-mt-20 border-primary/20 bg-primary/[0.03]">
           <CardHeader>
             <CardTitle>Create a tournament</CardTitle>
             <CardDescription>These defaults can be adjusted on each match during setup.</CardDescription>
@@ -330,7 +331,7 @@ export default function TournamentsPage() {
                     </label>
                   )}
                 />
-                <Button type="submit" disabled={submitting}>
+                <Button type="submit" className="h-10 w-full text-sm sm:h-9 sm:w-auto" disabled={submitting}>
                   {submitting && <LoaderCircle className="animate-spin" />}
                   Create tournament
                 </Button>
@@ -399,7 +400,7 @@ export default function TournamentsPage() {
               setPage(1)
             }}
             placeholder="Search tournaments"
-            className="h-8 pl-8 text-xs sm:h-9 sm:pl-9 sm:text-sm"
+            className="h-10 pl-9 text-sm sm:h-9 sm:pl-9"
             aria-label="Search tournaments"
           />
         </div>
@@ -556,6 +557,24 @@ export default function TournamentsPage() {
           </Card>
         </>
       )}
+      <FloatingActionButton
+        className={selected.length > 0 ? "hidden" : undefined}
+        aria-label={open ? "Close the new tournament form" : "Create tournament"}
+        aria-expanded={open}
+        aria-controls="tournament-create"
+        disabled={!canManage}
+        onClick={() => {
+          const next = !open
+          setOpen(next)
+          if (next) {
+            window.setTimeout(() => {
+              document.getElementById("tournament-create")?.scrollIntoView({ behavior: "smooth", block: "start" })
+            }, 60)
+          }
+        }}
+      >
+        {open ? <X /> : <Plus />}
+      </FloatingActionButton>
       <ConfirmDialog
         open={deleteRequest !== null}
         onOpenChange={(open) => {

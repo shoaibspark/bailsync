@@ -91,7 +91,7 @@ export default async function HomePage() {
   const recentMatches = data.matches.filter((match) => match.status !== "LIVE")
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 py-4 sm:px-6 sm:py-10 lg:px-8">
+    <div className="mx-auto w-full max-w-7xl px-3 py-4 max-[374px]:px-2 sm:px-6 sm:py-10 lg:px-8">
       <section className="relative overflow-hidden rounded-3xl border bg-card px-5 py-8 shadow-sm sm:px-8 sm:py-10 lg:px-12 lg:py-12">
         <div className="absolute -right-24 -top-24 size-72 rounded-full bg-primary/10 blur-3xl" />
         <div className="absolute -bottom-32 left-1/3 size-72 rounded-full bg-accent/10 blur-3xl" />
@@ -107,10 +107,10 @@ export default async function HomePage() {
               Follow live matches, run scoring from any device, and keep tournaments moving even when the connection drops.
             </p>
             <div className="mt-7 flex flex-col gap-3 sm:flex-row">
-              <Button asChild size="lg" className="h-8 w-full text-xs sm:h-9 sm:w-auto sm:text-sm">
+              <Button asChild size="lg" className="h-11 w-full text-sm sm:h-10 sm:w-auto">
                 <Link href="/matches">Explore matches <ArrowRight data-icon="inline-end" /></Link>
               </Button>
-              <Button asChild size="lg" variant="outline" className="h-8 w-full text-xs sm:h-9 sm:w-auto sm:text-sm">
+              <Button asChild size="lg" variant="outline" className="h-11 w-full text-sm sm:h-10 sm:w-auto">
                 <Link href="/login?callbackUrl=%2Fmatches%2Fnew">Score a match</Link>
               </Button>
             </div>
