@@ -17,6 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge"
 import { TablePagination } from "@/components/table-pagination"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { ListSkeleton } from "@/components/list-skeleton"
 import { apiJson } from "@/lib/api-client"
 import { useCachedData } from "@/hooks/use-cached-data"
@@ -64,6 +65,11 @@ export default function TournamentsPage() {
   const [deletingId, setDeletingId] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [bulkDeleting, setBulkDeleting] = useState(false)
+  const [deleteRequest, setDeleteRequest] = useState<{
+    ids: string[]
+    title: string
+    description: string
+  } | null>(null)
   const [query, setQuery] = useState("")
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
@@ -190,30 +196,31 @@ export default function TournamentsPage() {
     }
   }
 
-  const deleteTournament = async (tournament: Tournament) => {
-    if (!window.confirm(`Delete ${tournament.name}? Fixtures stay in place but lose their competition.`)) return
-    setDeletingId(tournament.id)
-    setSelected((current) => current.filter((id) => id !== tournament.id))
-    if (editing?.id === tournament.id) setEditing(null)
-    try {
-      await tournamentsCache.mutate({
-        apply: (current) => (current ?? []).filter((item) => item.id !== tournament.id),
-        request: () => apiJson(`/api/tournaments/${tournament.id}`, { method: "DELETE" }),
-      })
-    } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to delete the tournament")
-    } finally {
-      setDeletingId("")
-    }
+  const deleteTournament = (tournament: Tournament) => {
+    setDeleteRequest({
+      ids: [tournament.id],
+      title: `Delete ${tournament.name}?`,
+      description: "Fixtures stay in place but lose their competition.",
+    })
   }
 
-  const bulkDeleteTournaments = async () => {
+  const bulkDeleteTournaments = () => {
     if (!selected.length) return
-    const ids = selected
-    const deleteCount = ids.length
-    if (!window.confirm(`Delete ${deleteCount} tournament${deleteCount === 1 ? "" : "s"}? Fixtures stay in place but lose their competition.`)) return
-    setBulkDeleting(true)
-    setSelected([])
+    const deleteCount = selected.length
+    setDeleteRequest({
+      ids: [...selected],
+      title: `Delete ${deleteCount} tournament${deleteCount === 1 ? "" : "s"}?`,
+      description: "Fixtures stay in place but lose their competition.",
+    })
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteRequest) return
+    const ids = deleteRequest.ids
+    if (ids.length === 1) setDeletingId(ids[0])
+    else setBulkDeleting(true)
+    setSelected((current) => current.filter((id) => !ids.includes(id)))
+    if (editing && ids.includes(editing.id)) setEditing(null)
     try {
       await tournamentsCache.mutate({
         apply: (current) => (current ?? []).filter((tournament) => !ids.includes(tournament.id)),
@@ -223,9 +230,16 @@ export default function TournamentsPage() {
           }
         },
       })
+      setDeleteRequest(null)
     } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to delete the selected tournaments")
+      toast.error(
+        cause.message ??
+          (ids.length === 1
+            ? "Unable to delete the tournament"
+            : "Unable to delete the selected tournaments"),
+      )
     } finally {
+      setDeletingId("")
       setBulkDeleting(false)
     }
   }
@@ -542,6 +556,18 @@ export default function TournamentsPage() {
           </Card>
         </>
       )}
+      <ConfirmDialog
+        open={deleteRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteRequest(null)
+        }}
+        title={deleteRequest?.title ?? ""}
+        description={deleteRequest?.description}
+        confirmLabel="Delete"
+        destructive
+        pending={deletingId !== "" || bulkDeleting}
+        onConfirm={confirmDelete}
+      />
       <SelectionBar
         count={selected.length}
         onClear={() => {

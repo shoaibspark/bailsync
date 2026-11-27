@@ -14,6 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { TablePagination } from "@/components/table-pagination"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { ListSkeleton } from "@/components/list-skeleton"
 import { apiJson } from "@/lib/api-client"
 import { useCachedData } from "@/hooks/use-cached-data"
@@ -49,6 +50,11 @@ export default function MatchesPage() {
   const [deletingId, setDeletingId] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [bulkDeleting, setBulkDeleting] = useState(false)
+  const [deleteRequest, setDeleteRequest] = useState<{
+    ids: string[]
+    title: string
+    description: string
+  } | null>(null)
   const [query, setQuery] = useState("")
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
@@ -108,31 +114,31 @@ export default function MatchesPage() {
     },
   })
 
-  const deleteMatch = async (match: Match) => {
+  const deleteMatch = (match: Match) => {
     const label = `${match.homeClub?.name ?? "Home"} vs ${match.awayClub?.name ?? "Away"}`
-    if (!window.confirm(`Delete ${label}? This removes the fixture and its recorded deliveries.`)) return
-    setDeletingId(match.id)
-    setSelected((current) => current.filter((id) => id !== match.id))
-    try {
-      await matchesCache.mutate({
-        apply: (current) => (current ?? []).filter((item) => item.id !== match.id),
-        request: () => apiJson(`/api/matches/${match.id}`, { method: "DELETE" }),
-      })
-      router.refresh()
-    } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to delete the match")
-    } finally {
-      setDeletingId("")
-    }
+    setDeleteRequest({
+      ids: [match.id],
+      title: `Delete ${label}?`,
+      description: "This removes the fixture and its recorded deliveries.",
+    })
   }
 
-  const bulkDelete = async () => {
+  const bulkDelete = () => {
     if (!selected.length) return
-    const ids = selected
-    const count = ids.length
-    if (!window.confirm(`Delete ${count} fixture${count === 1 ? "" : "s"}? Recorded deliveries are removed too.`)) return
-    setBulkDeleting(true)
-    setSelected([])
+    const count = selected.length
+    setDeleteRequest({
+      ids: [...selected],
+      title: `Delete ${count} fixture${count === 1 ? "" : "s"}?`,
+      description: "Recorded deliveries are removed too.",
+    })
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteRequest) return
+    const ids = deleteRequest.ids
+    if (ids.length === 1) setDeletingId(ids[0])
+    else setBulkDeleting(true)
+    setSelected((current) => current.filter((id) => !ids.includes(id)))
     try {
       await matchesCache.mutate({
         apply: (current) => (current ?? []).filter((match) => !ids.includes(match.id)),
@@ -142,10 +148,15 @@ export default function MatchesPage() {
           }
         },
       })
+      setDeleteRequest(null)
       router.refresh()
     } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to delete the selected matches")
+      toast.error(
+        cause.message ??
+          (ids.length === 1 ? "Unable to delete the match" : "Unable to delete the selected matches"),
+      )
     } finally {
+      setDeletingId("")
       setBulkDeleting(false)
     }
   }
@@ -375,6 +386,18 @@ export default function MatchesPage() {
           </div>
         </>
       )}
+      <ConfirmDialog
+        open={deleteRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteRequest(null)
+        }}
+        title={deleteRequest?.title ?? ""}
+        description={deleteRequest?.description}
+        confirmLabel="Delete"
+        destructive
+        pending={deletingId !== "" || bulkDeleting}
+        onConfirm={confirmDelete}
+      />
       <SelectionBar
         count={selected.length}
         onClear={() => {

@@ -7,7 +7,7 @@ import { Controller, useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
 import toast from "react-hot-toast"
-import { ArrowLeft, ArrowRight, CalendarDays, LoaderCircle, MapPin, Swords } from "lucide-react"
+import { ArrowLeft, ArrowRight, LoaderCircle, MapPin, Swords } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SearchableSelect, searchJson } from "@/components/searchable-select"
+import { DateTimePicker } from "@/components/ui/date-time-picker"
 import { apiJson } from "@/lib/api-client"
 import { useSession } from "@/hooks/use-session"
 import { isManager } from "@/lib/roles"
@@ -24,7 +25,7 @@ const schema = z.object({
   awayClubId: z.string().min(1, "Select the away club"),
   tournamentId: z.string().optional(),
   venue: z.string().min(2, "Enter the venue"),
-  scheduledAt: z.string().optional(),
+  scheduledAt: z.date().nullable().optional(),
   oversPerInnings: z.number().int().min(1).max(50),
   maxOversPerBowler: z.number().int().min(1).max(20),
 }).refine((values) => values.homeClubId !== values.awayClubId, {
@@ -52,7 +53,7 @@ export default function NewMatchPage() {
       awayClubId: "",
       tournamentId: "",
       venue: "",
-      scheduledAt: "",
+      scheduledAt: null,
       oversPerInnings: 20,
       maxOversPerBowler: 4,
     },
@@ -121,7 +122,7 @@ export default function NewMatchPage() {
           awayClubId: values.awayClubId,
           tournamentId: values.tournamentId || undefined,
           venue: values.venue,
-          scheduledAt: values.scheduledAt ? new Date(values.scheduledAt).toISOString() : undefined,
+          scheduledAt: values.scheduledAt ? values.scheduledAt.toISOString() : undefined,
           oversPerInnings: values.oversPerInnings,
           maxOversPerBowler: values.maxOversPerBowler,
         },
@@ -248,7 +249,21 @@ export default function NewMatchPage() {
               </div>
 
               <div className="grid gap-5 sm:grid-cols-3">
-                <div className="flex flex-col gap-2 sm:col-span-2"><Label htmlFor="scheduled-at">Start time</Label><div className="relative"><CalendarDays className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input id="scheduled-at" type="datetime-local" className="pl-9" {...form.register("scheduledAt")} /></div></div>
+                <Controller
+                  control={form.control}
+                  name="scheduledAt"
+                  render={({ field }) => (
+                    <div className="flex flex-col gap-2 sm:col-span-2">
+                      <Label htmlFor="scheduled-at">Start time</Label>
+                      <DateTimePicker
+                        id="scheduled-at"
+                        value={field.value ?? null}
+                        onChange={field.onChange}
+                        placeholder="Pick the start time"
+                      />
+                    </div>
+                  )}
+                />
                 <div className="flex flex-col gap-2"><Label htmlFor="new-overs">Overs</Label><Input id="new-overs" type="number" min={1} max={50} {...form.register("oversPerInnings", { valueAsNumber: true })} /></div>
                 <div className="flex flex-col gap-2"><Label htmlFor="new-max-overs">Max per bowler</Label><Input id="new-max-overs" type="number" min={1} max={20} {...form.register("maxOversPerBowler", { valueAsNumber: true })} /></div>
               </div>

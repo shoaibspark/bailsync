@@ -6,6 +6,8 @@ import { useParams, useRouter } from "next/navigation"
 import { Activity, ArrowRight, Clock3, LoaderCircle, Pencil, Radio, Save, Settings2, Trash2, Trophy } from "lucide-react"
 import toast from "react-hot-toast"
 import { useMatchStream } from "@/hooks/use-match-stream"
+import { DateTimePicker } from "@/components/ui/date-time-picker"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { formatStrikeRate, wicketTypeLabel } from "@/lib/cricket-engine/formatters"
 import { readLocal, writeLocal } from "@/lib/local-cache"
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card"
@@ -49,14 +51,6 @@ function inningsSummary(innings: InningsState | null) {
   return `${innings.totalRuns}/${innings.wickets} (${innings.overs})`
 }
 
-function toLocalInputValue(value: string | null) {
-  if (!value) return ""
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  const offset = date.getTimezoneOffset() * 60000
-  return new Date(date.getTime() - offset).toISOString().slice(0, 16)
-}
-
 export default function MatchPage() {
   const { matchId } = useParams<{ matchId: string }>()
   const router = useRouter()
@@ -65,9 +59,10 @@ export default function MatchPage() {
   const sessionLoading = status === "loading"
   const [managing, setManaging] = useState(false)
   const [matchDetails, setMatchDetails] = useState<MatchDetails | null>(null)
-  const [manageForm, setManageForm] = useState({ venue: "", scheduledAt: "", oversPerInnings: 20, maxOversPerBowler: 4, status: "SCHEDULED" as MatchDetails["status"] })
+  const [manageForm, setManageForm] = useState({ venue: "", scheduledAt: null as Date | null, oversPerInnings: 20, maxOversPerBowler: 4, status: "SCHEDULED" as MatchDetails["status"] })
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [cachedState, setCachedState] = useState<MatchState | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
@@ -126,7 +121,7 @@ export default function MatchPage() {
       setMatchDetails(details)
       setManageForm({
         venue: details.venue ?? "",
-        scheduledAt: toLocalInputValue(details.scheduledAt),
+        scheduledAt: details.scheduledAt ? new Date(details.scheduledAt) : null,
         oversPerInnings: details.oversPerInnings,
         maxOversPerBowler: details.maxOversPerBowler,
         status: details.status,
@@ -139,7 +134,7 @@ export default function MatchPage() {
 
   const saveMatch = async () => {
     const snapshot = matchDetails
-    const scheduledAt = manageForm.scheduledAt ? new Date(manageForm.scheduledAt).toISOString() : null
+    const scheduledAt = manageForm.scheduledAt ? manageForm.scheduledAt.toISOString() : null
     const optimisticDetails: MatchDetails | null = snapshot
       ? {
           ...snapshot,
@@ -174,8 +169,11 @@ export default function MatchPage() {
     }
   }
 
-  const deleteMatch = async () => {
-    if (!window.confirm("Delete this match? The fixture and every recorded delivery will be removed.")) return
+  const deleteMatch = () => {
+    setConfirmingDelete(true)
+  }
+
+  const confirmDeleteMatch = async () => {
     setDeleting(true)
     try {
       await apiJson(`/api/matches/${matchId}`, { method: "DELETE" })
@@ -370,7 +368,12 @@ export default function MatchPage() {
               </div>
               <div className="flex flex-col gap-2">
                 <Label htmlFor="manage-scheduled-at">Start time</Label>
-                <Input id="manage-scheduled-at" type="datetime-local" value={manageForm.scheduledAt} onChange={(event) => setManageForm((current) => ({ ...current, scheduledAt: event.target.value }))} />
+                <DateTimePicker
+                  id="manage-scheduled-at"
+                  value={manageForm.scheduledAt}
+                  onChange={(date) => setManageForm((current) => ({ ...current, scheduledAt: date }))}
+                  placeholder="Pick the start time"
+                />
               </div>
               <div className="flex flex-col gap-2">
                 <Label htmlFor="manage-overs">Overs</Label>
@@ -620,6 +623,16 @@ export default function MatchPage() {
           </Tabs>
         </>
       )}
+      <ConfirmDialog
+        open={confirmingDelete}
+        onOpenChange={setConfirmingDelete}
+        title="Delete this match?"
+        description="The fixture and every recorded delivery will be removed."
+        confirmLabel="Delete"
+        destructive
+        pending={deleting}
+        onConfirm={confirmDeleteMatch}
+      />
     </div>
   )
 }

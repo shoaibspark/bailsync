@@ -20,6 +20,7 @@ import { SearchableSelect, searchJson } from "@/components/searchable-select"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DateRangePicker, type DateRange } from "@/components/date-range-picker"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { TablePagination } from "@/components/table-pagination"
 import { apiJson } from "@/lib/api-client"
 import { useCachedData } from "@/hooks/use-cached-data"
@@ -49,6 +50,11 @@ export default function PlayersPage() {
   const [deletingId, setDeletingId] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [bulkDeleting, setBulkDeleting] = useState(false)
+  const [deleteRequest, setDeleteRequest] = useState<{
+    ids: string[]
+    title: string
+    description: string
+  } | null>(null)
   const [query, setQuery] = useState("")
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
@@ -226,29 +232,31 @@ export default function PlayersPage() {
     }
   }
 
-  const deletePlayer = async (player: Player) => {
-    if (!window.confirm(`Delete ${player.name} from ${clubName(player.clubId)}?`)) return
-    setDeletingId(player.id)
-    setSelected((current) => current.filter((id) => id !== player.id))
-    if (editing?.id === player.id) setEditing(null)
-    try {
-      await playersCache.mutate({
-        apply: (current) => (current ?? []).filter((item) => item.id !== player.id),
-        request: () => apiJson(`/api/players/${player.id}`, { method: "DELETE" }),
-      })
-    } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to delete the player")
-    } finally {
-      setDeletingId("")
-    }
+  const deletePlayer = (player: Player) => {
+    setDeleteRequest({
+      ids: [player.id],
+      title: `Delete ${player.name}?`,
+      description: `Removes this player from ${clubName(player.clubId)}. Squad entries for the player are removed too.`,
+    })
   }
 
-  const bulkDelete = async () => {
+  const bulkDelete = () => {
     if (!selected.length) return
-    const ids = selected
-    if (!window.confirm(`Delete ${ids.length} player${ids.length === 1 ? "" : "s"}? Squad entries will also be removed.`)) return
-    setBulkDeleting(true)
-    setSelected([])
+    const count = selected.length
+    setDeleteRequest({
+      ids: [...selected],
+      title: `Delete ${count} player${count === 1 ? "" : "s"}?`,
+      description: "Squad entries for these players are removed too.",
+    })
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteRequest) return
+    const ids = deleteRequest.ids
+    if (ids.length === 1) setDeletingId(ids[0])
+    else setBulkDeleting(true)
+    setSelected((current) => current.filter((id) => !ids.includes(id)))
+    if (editing && ids.includes(editing.id)) setEditing(null)
     try {
       await playersCache.mutate({
         apply: (current) => (current ?? []).filter((player) => !ids.includes(player.id)),
@@ -258,9 +266,14 @@ export default function PlayersPage() {
           }
         },
       })
+      setDeleteRequest(null)
     } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to delete the selected players")
+      toast.error(
+        cause.message ??
+          (ids.length === 1 ? "Unable to delete the player" : "Unable to delete the selected players"),
+      )
     } finally {
+      setDeletingId("")
       setBulkDeleting(false)
     }
   }
@@ -598,6 +611,18 @@ export default function PlayersPage() {
           </Card>
         </>
       )}
+      <ConfirmDialog
+        open={deleteRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteRequest(null)
+        }}
+        title={deleteRequest?.title ?? ""}
+        description={deleteRequest?.description}
+        confirmLabel="Delete"
+        destructive
+        pending={deletingId !== "" || bulkDeleting}
+        onConfirm={confirmDelete}
+      />
       <SelectionBar
         count={selected.length}
         onClear={() => {

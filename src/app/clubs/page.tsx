@@ -14,6 +14,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle }
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { TablePagination } from "@/components/table-pagination"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
 import { ListSkeleton } from "@/components/list-skeleton"
@@ -48,6 +49,11 @@ export default function ClubsPage() {
   const [deletingId, setDeletingId] = useState("")
   const [selected, setSelected] = useState<string[]>([])
   const [bulkDeleting, setBulkDeleting] = useState(false)
+  const [deleteRequest, setDeleteRequest] = useState<{
+    ids: string[]
+    title: string
+    description: string
+  } | null>(null)
   const [query, setQuery] = useState("")
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
@@ -169,42 +175,48 @@ export default function ClubsPage() {
     }
   }
 
-  const deleteClub = async (club: Club) => {
-    if (!window.confirm(`Delete ${club.name}? This also removes its players, squads, and match history.`)) return
-    setDeletingId(club.id)
-    setSelected((current) => current.filter((id) => id !== club.id))
-    if (editing?.id === club.id) setEditing(null)
-    try {
-      await clubsCache.mutate({
-        apply: (current) => (current ?? []).filter((item) => item.id !== club.id),
-        request: () => apiJson(`/api/clubs/${club.id}`, { method: "DELETE" }),
-      })
-    } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to delete the club")
-    } finally {
-      setDeletingId("")
-    }
+  const deleteClub = (club: Club) => {
+    setDeleteRequest({
+      ids: [club.id],
+      title: `Delete ${club.name}?`,
+      description: "This also removes its players, squads, and match history.",
+    })
   }
 
-  const bulkDelete = async () => {
+  const bulkDelete = () => {
     if (!selected.length) return
-    const ids = selected
-    const deleteCount = ids.length
-    if (!window.confirm(`Delete ${deleteCount} club${deleteCount === 1 ? "" : "s"}? Players, squads, and match history will be removed.`)) return
-    setBulkDeleting(true)
-    setSelected([])
+    const deleteCount = selected.length
+    setDeleteRequest({
+      ids: [...selected],
+      title: `Delete ${deleteCount} club${deleteCount === 1 ? "" : "s"}?`,
+      description: "Players, squads, and match history will be removed.",
+    })
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteRequest) return
+    const ids = deleteRequest.ids
+    if (ids.length === 1) setDeletingId(ids[0])
+    else setBulkDeleting(true)
+    setSelected((current) => current.filter((id) => !ids.includes(id)))
+    if (editing && ids.includes(editing.id)) setEditing(null)
     try {
       await clubsCache.mutate({
-        apply: (current) => (current ?? []).filter((club) => !ids.includes(club.id)),
+        apply: (current) => (current ?? []).filter((item) => !ids.includes(item.id)),
         request: async () => {
           for (const id of ids) {
             await apiJson(`/api/clubs/${id}`, { method: "DELETE" })
           }
         },
       })
+      setDeleteRequest(null)
     } catch (cause: any) {
-      toast.error(cause.message ?? "Unable to delete the selected clubs")
+      toast.error(
+        cause.message ??
+          (ids.length === 1 ? "Unable to delete the club" : "Unable to delete the selected clubs"),
+      )
     } finally {
+      setDeletingId("")
       setBulkDeleting(false)
     }
   }
@@ -468,6 +480,18 @@ export default function ClubsPage() {
           </Card>
         </>
       )}
+      <ConfirmDialog
+        open={deleteRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteRequest(null)
+        }}
+        title={deleteRequest?.title ?? ""}
+        description={deleteRequest?.description}
+        confirmLabel="Delete"
+        destructive
+        pending={deletingId !== "" || bulkDeleting}
+        onConfirm={confirmDelete}
+      />
       <SelectionBar
         count={selected.length}
         onClear={() => {
