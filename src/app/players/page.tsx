@@ -16,6 +16,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle }
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { SearchableSelect, searchJson } from "@/components/searchable-select"
 import { Checkbox } from "@/components/ui/checkbox"
 import { DateRangePicker, type DateRange } from "@/components/date-range-picker"
 import { SelectionBar, SelectionCheck } from "@/components/selection-bar"
@@ -31,10 +32,10 @@ const schema = z.object({
   clubId: z.string().min(1, "Select a club"),
   name: z.string().min(2, "Enter the player name"),
   jerseyNumber: z.number().int().min(0).max(99).optional(),
-  role: z.enum(["BATTER", "BOWLER", "ALL_ROUNDER", "WICKET_KEEPER"]),
+  role: z.enum(["NONE", "BATTER", "BOWLER", "ALL_ROUNDER", "WICKET_KEEPER"]),
 })
 
-type Club = { id: string; name: string }
+type Club = { id: string; name: string; shortName: string | null; city: string | null }
 type Player = { id: string; clubId: string; name: string; jerseyNumber: number | null; role: string; club?: Club }
 type RangeStat = { playerId: string; runs: number; balls: number; wickets: number; runsConceded: number; ballsBowled: number }
 
@@ -62,11 +63,18 @@ export default function PlayersPage() {
     defaultValues: { clubId: "", name: "", jerseyNumber: undefined, role: "BATTER" },
   })
 
+  const [localClubs, setLocalClubs] = useState<Club[]>([])
   const clubsCache = useCachedData<Club[]>("clubs:list", () => apiJson<Club[]>("/api/clubs"))
   const playersCache = useCachedData<Player[]>("players:list", () => apiJson<Player[]>("/api/players"))
-  const clubs = clubsCache.data ?? []
+  const clubs = localClubs.length > 0 ? localClubs : (clubsCache.data ?? [])
   const players = playersCache.data ?? []
   const loading = (clubsCache.isLoading || playersCache.isLoading) && !clubs.length && !players.length
+
+  useEffect(() => {
+    if (clubsCache.data && localClubs.length === 0) {
+      setLocalClubs(clubsCache.data)
+    }
+  }, [clubsCache.data, localClubs.length])
 
   const manageableClubs = isSuperadmin(session?.role)
     ? clubs
@@ -279,7 +287,35 @@ export default function PlayersPage() {
           <CardHeader><CardTitle>Register a player</CardTitle><CardDescription>Add a player to a club roster. Jersey numbers must be unique within that club.</CardDescription></CardHeader>
           <CardContent>
             <form onSubmit={form.handleSubmit(onSubmit)} className="grid gap-5 lg:grid-cols-[1fr_1.2fr_0.7fr_1fr_auto] lg:items-end">
-              <div className="flex flex-col gap-2"><Label>Club</Label><Controller control={form.control} name="clubId" render={({ field }) => <Select value={field.value} onValueChange={field.onChange}><SelectTrigger className="w-full"><SelectValue placeholder="Select club" /></SelectTrigger><SelectContent><SelectGroup>{manageableClubs.map((club) => <SelectItem key={club.id} value={club.id}>{club.name}</SelectItem>)}</SelectGroup></SelectContent></Select>} />{form.formState.errors.clubId && <p className="text-sm text-destructive">{form.formState.errors.clubId.message}</p>}</div>
+              <div className="flex flex-col gap-2"><Label>Club</Label><Controller control={form.control} name="clubId" render={({ field }) => {
+                const selectedClub = clubs.find((c) => c.id === field.value) ?? null
+                return (
+                  <SearchableSelect<Club>
+                    value={selectedClub}
+                    onChange={(club) => field.onChange(club?.id ?? "")}
+                    placeholder="Select club"
+                    searchFn={(query) => searchJson<Club>("/api/clubs/search", query)}
+                    allowCreate
+                    createLabel="Create new club"
+                    onCreate={async (name) => {
+                      const club = await apiJson<Club>("/api/clubs", {
+                        method: "POST",
+                        body: { name },
+                      })
+                      setLocalClubs((prev: Club[]) => [...prev, club])
+                      return club
+                    }}
+                    disabled={!canManage}
+                    renderOption={(club) => (
+                      <div className="flex items-center gap-2">
+                        <span className="truncate">{club.name}</span>
+                        {club.city && <span className="text-xs text-muted-foreground">· {club.city}</span>}
+                      </div>
+                    )}
+                    renderSelected={(club) => club.name}
+                  />
+                )
+              }} />{form.formState.errors.clubId && <p className="text-sm text-destructive">{form.formState.errors.clubId.message}</p>}</div>
               <div className="flex flex-col gap-2"><Label htmlFor="player-name">Player name</Label><Input id="player-name" placeholder="J. Taylor" aria-invalid={Boolean(form.formState.errors.name)} {...form.register("name")} />{form.formState.errors.name && <p className="text-sm text-destructive">{form.formState.errors.name.message}</p>}</div>
               <div className="flex flex-col gap-2"><Label htmlFor="jersey-number">Jersey no.</Label><Input id="jersey-number" type="number" min={0} max={99} aria-invalid={Boolean(form.formState.errors.jerseyNumber)} {...form.register("jerseyNumber", { valueAsNumber: true })} />{form.formState.errors.jerseyNumber && <p className="text-sm text-destructive">{form.formState.errors.jerseyNumber.message}</p>}</div>
               <div className="flex flex-col gap-2"><Label>Role</Label><Controller control={form.control} name="role" render={({ field }) => <Select value={field.value} onValueChange={field.onChange}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem value="BATTER">Batter</SelectItem><SelectItem value="BOWLER">Bowler</SelectItem><SelectItem value="ALL_ROUNDER">All-rounder</SelectItem><SelectItem value="WICKET_KEEPER">Wicketkeeper</SelectItem></SelectGroup></SelectContent></Select>} /></div>

@@ -9,7 +9,7 @@ const playerSchema = z.object({
   jerseyNumber: z.number().int().min(0).max(99).optional(),
   battingStyle: z.string().optional(),
   bowlingStyle: z.string().optional(),
-  role: z.enum(["BATTER", "BOWLER", "ALL_ROUNDER", "WICKET_KEEPER"]).optional(),
+  role: z.enum(["NONE", "BATTER", "BOWLER", "ALL_ROUNDER", "WICKET_KEEPER"]).optional(),
 })
 
 export const runtime = "nodejs"

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { SearchableSelect, searchJson } from "@/components/searchable-select"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
@@ -152,6 +153,13 @@ function rememberPlayers(clubId: string, playerIds: string[]) {
   } catch {}
 }
 
+/** Merge players by id, keeping the newest name/club for each. */
+function mergePlayers(current: ClubPlayer[], next: ClubPlayer[]): ClubPlayer[] {
+  const byId = new Map(current.map((player) => [player.id, player]))
+  for (const player of next) byId.set(player.id, { ...byId.get(player.id), ...player })
+  return Array.from(byId.values())
+}
+
 export default function ScoringConsole() {
   const { matchId } = useParams<{ matchId: string }>()
   const stream = useMatchStream(matchId)
@@ -180,6 +188,9 @@ export default function ScoringConsole() {
   const [wicketRuns, setWicketRuns] = useState(0)
   const [pendingWicket, setPendingWicket] = useState<DeliveryPayload | null>(null)
   const [pendingBowlerId, setPendingBowlerId] = useState<string | null>(null)
+  // Players typed into a selector are added to their club and to the match squad
+  // on the spot, so a fixture between brand-new clubs can be scored immediately.
+  const [localPlayers, setLocalPlayers] = useState<ClubPlayer[]>([])
 
   // The step the scorer is being asked to answer right now. Steps are queued
   // because a wicket on the last ball of an over needs three answers: who was
@@ -193,6 +204,14 @@ export default function ScoringConsole() {
 
   const serverState = stream.state ?? cachedState
   const isLoading = !serverState && (stream.connecting || stream.reconnecting)
+
+  // Names from the server plus players created during this innings, so a newly
+  // typed name is shown before the next state frame arrives.
+  const playerNames = useMemo<Record<string, string>>(() => {
+    const names: Record<string, string> = {}
+    for (const player of localPlayers) names[player.id] = player.name
+    return { ...names, ...(serverState?.playerNames ?? {}) }
+  }, [localPlayers, serverState?.playerNames])
 
   useEffect(() => {
     let active = true
@@ -238,13 +257,13 @@ export default function ScoringConsole() {
   const striker = batterView(
     innings,
     openingSelection?.strikerId ?? innings?.strikerId,
-    serverState?.playerNames,
+    playerNames,
     true,
   )
   const nonStriker = batterView(
     innings,
     openingSelection?.nonStrikerId ?? innings?.nonStrikerId,
-    serverState?.playerNames,
+    playerNames,
     false,
   )
   const currentBowler = innings?.bowlers.find((bowler) => bowler.isCurrent)
@@ -253,8 +272,42 @@ export default function ScoringConsole() {
 
   const playerName = useCallback(
     (playerId?: string | null) =>
-      playerId ? serverState?.playerNames[playerId] ?? "Unknown player" : "Unknown player",
-    [serverState?.playerNames],
+      playerId ? playerNames[playerId] ?? "Unknown player" : "Unknown player",
+    [playerNames],
+  )
+
+  const searchPlayers = async (clubId: string, query: string): Promise<ClubPlayer[]> => {
+    const results = await searchJson<ClubPlayer>(`/api/players/search?clubId=${clubId}`, query)
+    return results.map((p) => ({ id: p.id, name: p.name, clubId: p.clubId ?? clubId }))
+  }
+
+  const createPlayer = async (clubId: string, name: string): Promise<ClubPlayer> => {
+    const player = await apiJson<ClubPlayer>("/api/players", {
+      method: "POST",
+      body: { clubId, name, role: "NONE" },
+    })
+    const created = { id: player.id, name: player.name, clubId: player.clubId ?? clubId }
+    setLocalPlayers((prev) => mergePlayers(prev, [created]))
+    return created
+  }
+
+  /** Add players to the match squad so the engine and scorecard can use them. */
+  const registerSquad = useCallback(
+    async (clubId: string, playerIds: string[]) => {
+      if (!clubId || playerIds.length === 0) return
+      const existing =
+        (clubId === innings?.battingClubId ? innings?.playingXI : innings?.bowlingXI) ?? []
+      const ids = Array.from(new Set([...existing, ...playerIds.filter(Boolean)]))
+      try {
+        await apiJson(`/api/matches/${matchId}/team`, {
+          method: "POST",
+          body: { clubId, playerIds: ids },
+        })
+      } catch {
+        // Not fatal: the player stays selectable locally and the next pick retries.
+      }
+    },
+    [matchId, innings?.battingClubId, innings?.playingXI, innings?.bowlingXI],
   )
 
   const ballsPerOver = displayState?.matchConfig.ballsPerOver || 6
@@ -301,25 +354,33 @@ export default function ScoringConsole() {
   const battingClubId = innings?.battingClubId ?? ""
   const bowlingClubId = innings?.bowlingClubId ?? ""
 
-  const battingClubPlayers = useMemo<ClubPlayer[]>(
-    () =>
-      (innings?.playingXI ?? []).map((id) => ({
-        id,
-        clubId: battingClubId,
-        name: serverState?.playerNames[id] ?? id,
-      })),
-    [innings?.playingXI, serverState?.playerNames, battingClubId],
-  )
+  const battingClubPlayers = useMemo<ClubPlayer[]>(() => {
+    const xi = (innings?.playingXI ?? []).map((id) => ({
+      id,
+      clubId: battingClubId,
+      name: playerNames[id] ?? id,
+    }))
+    return [
+      ...xi,
+      ...localPlayers.filter(
+        (player) => player.clubId === battingClubId && !xi.some((existing) => existing.id === player.id),
+      ),
+    ]
+  }, [innings?.playingXI, playerNames, battingClubId, localPlayers])
 
-  const bowlingClubPlayers = useMemo<ClubPlayer[]>(
-    () =>
-      (innings?.bowlingXI ?? []).map((id) => ({
-        id,
-        clubId: bowlingClubId,
-        name: serverState?.playerNames[id] ?? id,
-      })),
-    [innings?.bowlingXI, serverState?.playerNames, bowlingClubId],
-  )
+  const bowlingClubPlayers = useMemo<ClubPlayer[]>(() => {
+    const xi = (innings?.bowlingXI ?? []).map((id) => ({
+      id,
+      clubId: bowlingClubId,
+      name: playerNames[id] ?? id,
+    }))
+    return [
+      ...xi,
+      ...localPlayers.filter(
+        (player) => player.clubId === bowlingClubId && !xi.some((existing) => existing.id === player.id),
+      ),
+    ]
+  }, [innings?.bowlingXI, playerNames, bowlingClubId, localPlayers])
 
   const availableBatsmen = useMemo(() => {
     if (!innings) return []
@@ -329,6 +390,16 @@ export default function ScoringConsole() {
       return !stat?.isOut
     })
   }, [innings, battingClubPlayers, striker?.playerId, nonStriker?.playerId])
+
+  // Batters who are already out cannot come in again; the search results for a
+  // picker come from the whole club, so they must be filtered out explicitly.
+  const outBatterIds = useMemo(
+    () =>
+      new Set(
+        (innings?.batters ?? []).filter((batter) => batter.isOut).map((batter) => batter.playerId),
+      ),
+    [innings?.batters],
+  )
 
   const availableBowlers = useMemo(() => {
     if (!innings) return []
@@ -575,7 +646,7 @@ export default function ScoringConsole() {
     }
   }
 
-  const confirmOpening = () => {
+  const confirmOpening = async () => {
     const [firstBatter, secondBatter] = selectedOpeningBatters
     if (!firstBatter || !secondBatter || firstBatter === secondBatter || !selectedOpeningBowler) {
       toast.error("Pick two different opening batters and the opening bowler")
@@ -590,6 +661,10 @@ export default function ScoringConsole() {
     })
     setSteps([])
     setAnnouncement("Openers ready — record the first delivery")
+    await Promise.all([
+      registerSquad(battingClubId, [firstBatter, secondBatter]),
+      registerSquad(bowlingClubId, [selectedOpeningBowler]),
+    ])
   }
 
   const openWicket = () => {
@@ -624,8 +699,11 @@ export default function ScoringConsole() {
   /** Keep the dismissal details consistent with the chosen wicket type. */
   const changeWicketType = (value: WicketType) => {
     setSelectedWicketType(value)
-    if (!isNonStrikerDismissalPossible(value) && dismissedPlayerId === nonStriker?.playerId) {
-      setDismissedPlayerId(striker?.playerId ?? "")
+    if (
+      !isNonStrikerDismissalPossible(value) &&
+      dismissedPlayerId === (pendingWicket?.nonStrikerId ?? nonStriker?.playerId)
+    ) {
+      setDismissedPlayerId(pendingWicket?.strikerId ?? striker?.playerId ?? "")
     }
     if (!requiresFielder(value)) setFielderId("")
     if (!canCarryRunsOnWicketBall(value)) setWicketRuns(0)
@@ -653,7 +731,7 @@ export default function ScoringConsole() {
     setAnnouncement(`${playerName(dismissedPlayerId)} is out — choose the next batsman`)
   }
 
-  const confirmNextBatsman = () => {
+  const confirmNextBatsman = async () => {
     if (!nextBatsmanId || !pendingWicket) return
     const completed: DeliveryPayload = {
       ...pendingWicket,
@@ -669,8 +747,10 @@ export default function ScoringConsole() {
       completeStep(prev, { kind: "nextBatsman", deliveryId: completed.clientEventId }),
     )
     setNextBatsmanId("")
-    postDelivery(completed)
     setAnnouncement("New batsman at the crease")
+    // Register before the delivery so the engine knows the incoming batter.
+    await registerSquad(battingClubId, [nextBatsmanId])
+    postDelivery(completed)
   }
 
   const cancelWicket = () => {
@@ -686,40 +766,52 @@ export default function ScoringConsole() {
     setAnnouncement("Wicket cancelled")
   }
 
-  const confirmNextBowler = () => {
+  const confirmNextBowler = async () => {
     if (!nextBowlerId) return
     rememberPlayers(bowlingClubId, [nextBowlerId])
     setPendingBowlerId(nextBowlerId)
     setSteps((prev) => completeStep(prev, { kind: "nextBowler" }))
     setNextBowlerId("")
     setAnnouncement("New bowler — next delivery")
+    await registerSquad(bowlingClubId, [nextBowlerId])
   }
 
-  const playerSelect = (
+  const playerSearchableSelect = (
     label: string,
-    value: string,
+    valueId: string | null,
     players: ClubPlayer[],
-    onChange: (value: string) => void,
+    clubId: string,
+    onChange: (playerId: string | null) => void,
     placeholder: string,
-  ) => (
-    <Field>
-      <FieldLabel>{label}</FieldLabel>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger>
-          <SelectValue placeholder={placeholder} />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            {players.map((player) => (
-              <SelectItem key={player.id} value={player.id}>
-                {player.name}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-    </Field>
-  )
+    isSelectable?: (player: ClubPlayer) => boolean,
+  ) => {
+    const selectedPlayer = valueId ? players.find((p) => p.id === valueId) ?? null : null
+    return (
+      <Field>
+        <FieldLabel>{label}</FieldLabel>
+        <SearchableSelect<ClubPlayer>
+          value={selectedPlayer}
+          onChange={(player) => {
+            // Keep the picked player locally so the field shows their name even
+            // before the squad/state refetch (and for club players not yet in
+            // the match squad).
+            if (player) setLocalPlayers((prev) => mergePlayers(prev, [player]))
+            onChange(player?.id ?? null)
+          }}
+          placeholder={placeholder}
+          searchFn={async (query) => {
+            const results = await searchPlayers(clubId, query)
+            return isSelectable ? results.filter(isSelectable) : results
+          }}
+          allowCreate
+          createLabel="Create new player"
+          onCreate={(name) => createPlayer(clubId, name)}
+          renderOption={(player) => player.name}
+          renderSelected={(player) => player.name}
+        />
+      </Field>
+    )
+  }
 
   const renderPrompt = () => {
     if (activeKind === "none") return null
@@ -731,25 +823,28 @@ export default function ScoringConsole() {
           <AlertTitle>Open the innings</AlertTitle>
           <AlertDescription className="grid gap-4">
             <FieldGroup className="grid gap-3 sm:grid-cols-3">
-              {playerSelect(
-                "Opening batter 1",
-                selectedOpeningBatters[0] ?? "",
+              {playerSearchableSelect(
+                "Striker",
+                selectedOpeningBatters[0] ?? null,
                 battingClubPlayers.filter((player) => player.id !== selectedOpeningBatters[1]),
-                (value) => setSelectedOpeningBatters([value, selectedOpeningBatters[1] ?? ""]),
-                "Select batter",
+                battingClubId,
+                (value) => setSelectedOpeningBatters([value ?? "", selectedOpeningBatters[1] ?? ""]),
+                "Select striker",
               )}
-              {playerSelect(
-                "Opening batter 2",
-                selectedOpeningBatters[1] ?? "",
+              {playerSearchableSelect(
+                "Non-striker",
+                selectedOpeningBatters[1] ?? null,
                 battingClubPlayers.filter((player) => player.id !== selectedOpeningBatters[0]),
-                (value) => setSelectedOpeningBatters([selectedOpeningBatters[0] ?? "", value]),
-                "Select batter",
+                battingClubId,
+                (value) => setSelectedOpeningBatters([selectedOpeningBatters[0] ?? "", value ?? ""]),
+                "Select non-striker",
               )}
-              {playerSelect(
+              {playerSearchableSelect(
                 "Opening bowler",
-                selectedOpeningBowler,
+                selectedOpeningBowler || null,
                 bowlingClubPlayers,
-                setSelectedOpeningBowler,
+                bowlingClubId,
+                (value) => setSelectedOpeningBowler(value ?? ""),
                 "Select bowler",
               )}
             </FieldGroup>
@@ -776,6 +871,12 @@ export default function ScoringConsole() {
 
     if (activeKind === "dismissal") {
       const nonStrikerAllowed = isNonStrikerDismissalPossible(selectedWicketType)
+      // Read the batters from the delivery itself: the optimistic wicket is
+      // already applied to the displayed innings, so with no spare batter the
+      // dismissed striker reads as null there. The pending delivery still
+      // knows exactly who was at the crease.
+      const dismissalStrikerId = pendingWicket?.strikerId ?? striker?.playerId ?? ""
+      const dismissalNonStrikerId = pendingWicket?.nonStrikerId ?? nonStriker?.playerId ?? ""
       return (
         <Alert className="border-primary/30 bg-primary/5">
           <User />
@@ -810,42 +911,40 @@ export default function ScoringConsole() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
-                      <SelectItem key="striker" value={striker?.playerId ?? ""}>
-                        Striker · {striker?.name ?? striker?.playerId ?? "Unknown"}
-                      </SelectItem>
-                      <SelectItem
-                        key="non-striker"
-                        value={nonStriker?.playerId ?? ""}
-                        disabled={!nonStrikerAllowed || !nonStriker}
-                      >
-                        Non-striker · {nonStriker?.name ?? nonStriker?.playerId ?? "Unknown"}
-                      </SelectItem>
+                      {dismissalStrikerId && (
+                        <SelectItem key="striker" value={dismissalStrikerId}>
+                          Striker · {playerName(dismissalStrikerId)}
+                        </SelectItem>
+                      )}
+                      {dismissalNonStrikerId && dismissalNonStrikerId !== dismissalStrikerId && (
+                        <SelectItem
+                          key="non-striker"
+                          value={dismissalNonStrikerId}
+                          disabled={!nonStrikerAllowed}
+                        >
+                          Non-striker · {playerName(dismissalNonStrikerId)}
+                        </SelectItem>
+                      )}
                     </SelectGroup>
                   </SelectContent>
                 </Select>
-                {!nonStrikerAllowed && dismissedPlayerId === nonStriker?.playerId && (
-                  <p className="mt-1 text-[10px] text-muted-foreground">
-                    Only the striker can be out on this dismissal type
-                  </p>
-                )}
               </Field>
+              {!nonStrikerAllowed && dismissedPlayerId === dismissalNonStrikerId && (
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  Only the striker can be out on this dismissal type
+                </p>
+              )}
               {requiresFielder(selectedWicketType) && (
                 <Field>
                   <FieldLabel>Fielder</FieldLabel>
-                  <Select value={fielderId} onValueChange={setFielderId}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select fielder (optional)" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {bowlingClubPlayers.map((player) => (
-                          <SelectItem key={player.id} value={player.id}>
-                            {player.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
+                  {playerSearchableSelect(
+                    "Fielder",
+                    fielderId || null,
+                    bowlingClubPlayers,
+                    bowlingClubId,
+                    (value) => setFielderId(value ?? ""),
+                    "Select fielder",
+                  )}
                 </Field>
               )}
               {canCarryRunsOnWicketBall(selectedWicketType) && (
@@ -891,7 +990,18 @@ export default function ScoringConsole() {
           <AlertTitle>Next batsman</AlertTitle>
           <AlertDescription className="grid gap-4">
             <FieldGroup className="grid gap-3 sm:grid-cols-2">
-              {playerSelect("Next batsman", nextBatsmanId, availableBatsmen, setNextBatsmanId, "Select batsman")}
+              {playerSearchableSelect(
+                "Next batsman",
+                nextBatsmanId || null,
+                availableBatsmen,
+                battingClubId,
+                (value) => setNextBatsmanId(value ?? ""),
+                "Select batsman",
+                (player) =>
+                  !outBatterIds.has(player.id) &&
+                  player.id !== striker?.playerId &&
+                  player.id !== nonStriker?.playerId,
+              )}
             </FieldGroup>
             <div className="flex gap-2">
               <Button variant="outline" onClick={cancelWicket}>
@@ -911,7 +1021,14 @@ export default function ScoringConsole() {
         <UserCheck />
         <AlertTitle>Next bowler</AlertTitle>
         <AlertDescription className="grid gap-4">
-          {playerSelect("Next bowler", nextBowlerId, availableBowlers, setNextBowlerId, "Select bowler")}
+          {playerSearchableSelect(
+            "Next bowler",
+            nextBowlerId || null,
+            availableBowlers,
+            bowlingClubId,
+            (value) => setNextBowlerId(value ?? ""),
+            "Select bowler",
+          )}
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setSteps((prev) => prev.filter((step) => step.kind !== "nextBowler"))}>
               Cancel
@@ -964,7 +1081,7 @@ export default function ScoringConsole() {
     )
   }
 
-  if (!innings || !inningsId || innings.playingXI.length < 2) {
+  if (!innings || !inningsId) {
     return (
       <div className="mx-auto w-full max-w-2xl px-4 py-10">
         <Card>
@@ -1184,7 +1301,7 @@ export default function ScoringConsole() {
                 variant="destructive"
                 className="h-14 w-full text-base"
                 onClick={openWicket}
-                disabled={!canScore || activeKind !== "none" || availableBatsmen.length === 0}
+                disabled={!canScore || activeKind !== "none"}
               >
                 Record wicket
               </Button>

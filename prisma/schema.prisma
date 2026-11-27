@@ -46,6 +46,7 @@ enum ResultType {
 }
 
 enum PlayerRole {
+  NONE
   BATTER
   BOWLER
   ALL_ROUNDER

@@ -39,6 +39,14 @@ beforeAll(() => {
     Element.prototype.hasPointerCapture = () => true
     Element.prototype.scrollIntoView = () => {}
   }
+  if (typeof ResizeObserver === "undefined") {
+    // @ts-ignore - mock for jsdom
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe = () => {}
+      unobserve = () => {}
+      disconnect = () => {}
+    }
+  }
 })
 
 const battingClubId = "club-bat"
@@ -110,7 +118,13 @@ describe("ScoringConsole headless — all ball possibilities", () => {
       loading: false,
       authenticated: true,
     })
-    mockApiJson.mockResolvedValue({ ok: true })
+    mockApiJson.mockImplementation(async (input: any) => {
+      const url = String(input)
+      if (url.includes("/players/search")) {
+        return batters.map((id, i) => ({ id, name: `Batter ${i + 1}`, clubId: battingClubId }))
+      }
+      return []
+    })
     render(<ScoringConsole />)
   })
 
@@ -118,21 +132,25 @@ describe("ScoringConsole headless — all ball possibilities", () => {
     expect(mockToastError).not.toHaveBeenCalled()
   })
 
-  /** Find a field by its label text, open its combobox, pick the option by visible name. */
+  /** Find a field by its label text, open its searchable select, pick the option by visible name. */
   async function selectField(labelText: string, optionName: string) {
     const label = screen.getAllByText(labelText).find((el) => el.closest('[data-slot="field"]')) as Element
     const field = label.closest('[data-slot="field"]') as HTMLElement
-    const combobox = within(field).getByRole("combobox")
-    await user.click(combobox)
-    await user.click((await screen.findAllByRole("option", { name: optionName }))[0])
+    const trigger = field.querySelector('button')
+    await user.click(trigger!)
+    const input = await screen.findByTestId("searchable-select-input")
+    await user.clear(input)
+    await user.type(input, optionName)
+    const option = await screen.findByRole("option", { name: optionName })
+    await user.click(option)
   }
 
   async function openInnings() {
     screen.getAllByText("Open the innings", {
       selector: '[data-slot="alert-title"]',
     })[0]
-    await selectField("Opening batter 1", "Batter 1")
-    await selectField("Opening batter 2", "Batter 2")
+    await selectField("Striker", "Batter 1")
+    await selectField("Non-striker", "Batter 2")
     await selectField("Opening bowler", "Bowler 1")
     await user.click(screen.getAllByRole("button", { name: "Start innings" })[0])
     await screen.findByText("Batting Club vs Bowling Club")
@@ -173,17 +191,11 @@ describe("ScoringConsole headless — all ball possibilities", () => {
     await user.click(screen.getAllByRole("button", { name: "Record wicket" })[0])
 
     const dismissalAlert = alertWithText("Wicket type")
-    const combos = within(dismissalAlert).getAllByRole("combobox")
-    await user.click(combos[1]) // dismissed batter combobox
-    const options = screen.getAllByRole("option")
-    expect(options.find((o) => o.textContent.startsWith("Non-striker ·"))!.getAttribute("aria-disabled")).toBe("true")
-    await user.click(options.find((o) => o.textContent.startsWith("Striker ·"))!)
+    await selectField("Dismissed batter", "Batter 1")
     await user.click(screen.getAllByRole("button", { name: "Confirm dismissal" })[0])
 
     alertWithText("Next batsman")
-    const batsmanCombos = within(alertWithText("Next batsman")).getAllByRole("combobox")
-    await user.click(batsmanCombos[0])
-    await user.click(screen.getAllByRole("option")[0])
+    await selectField("Next batsman", "Batter 3")
     await user.click(screen.getAllByRole("button", { name: "Confirm batsman" })[0])
 
     expect(scoreboard()).toBe("2 / 1")
@@ -197,20 +209,14 @@ describe("ScoringConsole headless — all ball possibilities", () => {
     await user.click(screen.getAllByRole("button", { name: "Record wicket" })[0])
 
     const dismissalAlert = alertWithText("Wicket type")
-    const combos = within(dismissalAlert).getAllByRole("combobox")
-    await user.click(combos[0]) // wicket type
+    const wicketTypeCombos = within(dismissalAlert).getAllByRole("combobox")
+    await user.click(wicketTypeCombos[0]) // wicket type
     await user.click(screen.getByRole("option", { name: "RUN OUT" }))
-    const combos2 = within(dismissalAlert).getAllByRole("combobox")
-    await user.click(combos2[1]) // dismissed batter combobox
-    const options = screen.getAllByRole("option")
-    expect(options.find((o) => o.textContent.startsWith("Non-striker ·"))!.getAttribute("aria-disabled")).not.toBe("true")
-    await user.click(options.find((o) => o.textContent.startsWith("Non-striker ·"))!)
+    await selectField("Dismissed batter", "Batter 2")
     await user.click(screen.getAllByRole("button", { name: "Confirm dismissal" })[0])
 
     alertWithText("Next batsman")
-    const batsmanCombos = within(alertWithText("Next batsman")).getAllByRole("combobox")
-    await user.click(batsmanCombos[0])
-    await user.click(screen.getAllByRole("option")[0])
+    await selectField("Next batsman", "Batter 3")
     await user.click(screen.getAllByRole("button", { name: "Confirm batsman" })[0])
 
     expect(scoreboard()).toBe("1 / 1")

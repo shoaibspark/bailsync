@@ -14,6 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { SearchableSelect, searchJson } from "@/components/searchable-select"
 import { apiJson } from "@/lib/api-client"
 import { useSession } from "@/hooks/use-session"
 import { isManager } from "@/lib/roles"
@@ -81,6 +82,35 @@ export default function NewMatchPage() {
     }
   }, [form, session?.clubIds, session?.role])
 
+  const searchClubs = async (query: string): Promise<Club[]> => {
+    return searchJson<Club>("/api/clubs/search", query)
+  }
+
+  const searchTournaments = async (query: string): Promise<Tournament[]> => {
+    return searchJson<Tournament>("/api/tournaments/search", query)
+  }
+
+  const createClub = async (name: string): Promise<Club> => {
+    const club = await apiJson<Club>("/api/clubs", {
+      method: "POST",
+      body: { name },
+    })
+    setClubs((prev) => [...prev, club])
+    return club
+  }
+
+  const createTournament = async (name: string): Promise<Tournament> => {
+    const tournament = await apiJson<Tournament>("/api/tournaments", {
+      method: "POST",
+      body: { name },
+    })
+    setTournaments((prev) => [...prev, tournament])
+    return tournament
+  }
+
+  const clubForId = (id: string): Club | null => clubs.find((c) => c.id === id) ?? null
+  const tournamentForId = (id: string): Tournament | null => tournaments.find((t) => t.id === id) ?? null
+
   const onSubmit = async (values: z.infer<typeof schema>) => {
     setSubmitting(true)
     try {
@@ -128,22 +158,62 @@ export default function NewMatchPage() {
               <div className="grid gap-5 sm:grid-cols-2">
                 <div className="flex flex-col gap-2">
                   <Label>Home club</Label>
-                  <Controller control={form.control} name="homeClubId" render={({ field }) => (
-                    <Select value={field.value} onValueChange={field.onChange}>
-                      <SelectTrigger className="w-full"><SelectValue placeholder="Select home club" /></SelectTrigger>
-                      <SelectContent><SelectGroup>{clubs.map((club) => <SelectItem key={club.id} value={club.id}>{club.name}</SelectItem>)}</SelectGroup></SelectContent>
-                    </Select>
-                  )} />
+                  <Controller
+                    control={form.control}
+                    name="homeClubId"
+                    render={({ field }) => {
+                      const selectedClub = clubForId(field.value)
+                      return (
+                        <SearchableSelect<Club>
+                          value={selectedClub}
+                          onChange={(club) => field.onChange(club?.id ?? "")}
+                          placeholder="Search home club"
+                          searchFn={searchClubs}
+                          allowCreate
+                          createLabel="Create new club"
+                          onCreate={createClub}
+                          disabled={!canManage}
+                          renderOption={(club) => (
+                            <div className="flex items-center gap-2">
+                              <span className="truncate">{club.name}</span>
+                              {club.city && <span className="text-xs text-muted-foreground">· {club.city}</span>}
+                            </div>
+                          )}
+                          renderSelected={(club) => club.name}
+                        />
+                      )
+                    }}
+                  />
                   {form.formState.errors.homeClubId && <p className="text-sm text-destructive">{form.formState.errors.homeClubId.message}</p>}
                 </div>
                 <div className="flex flex-col gap-2">
                   <Label>Away club</Label>
-                  <Controller control={form.control} name="awayClubId" render={({ field }) => (
-                    <Select value={field.value} onValueChange={field.onChange}>
-                      <SelectTrigger className="w-full"><SelectValue placeholder="Select away club" /></SelectTrigger>
-                      <SelectContent><SelectGroup>{clubs.map((club) => <SelectItem key={club.id} value={club.id}>{club.name}</SelectItem>)}</SelectGroup></SelectContent>
-                    </Select>
-                  )} />
+                  <Controller
+                    control={form.control}
+                    name="awayClubId"
+                    render={({ field }) => {
+                      const selectedClub = clubForId(field.value)
+                      return (
+                        <SearchableSelect<Club>
+                          value={selectedClub}
+                          onChange={(club) => field.onChange(club?.id ?? "")}
+                          placeholder="Search away club"
+                          searchFn={searchClubs}
+                          allowCreate
+                          createLabel="Create new club"
+                          onCreate={createClub}
+                          disabled={!canManage}
+                          renderOption={(club) => (
+                            <div className="flex items-center gap-2">
+                              <span className="truncate">{club.name}</span>
+                              {club.city && <span className="text-xs text-muted-foreground">· {club.city}</span>}
+                            </div>
+                          )}
+                          renderSelected={(club) => club.name}
+                        />
+                      )
+                    }}
+                  />
                   {form.formState.errors.awayClubId && <p className="text-sm text-destructive">{form.formState.errors.awayClubId.message}</p>}
                 </div>
               </div>
@@ -151,12 +221,28 @@ export default function NewMatchPage() {
               <div className="grid gap-5 sm:grid-cols-2">
                 <div className="flex flex-col gap-2">
                   <Label>Tournament</Label>
-                  <Controller control={form.control} name="tournamentId" render={({ field }) => (
-                    <Select value={field.value || "friendly"} onValueChange={(value) => field.onChange(value === "friendly" ? "" : value)}>
-                      <SelectTrigger className="w-full"><SelectValue placeholder="Friendly match" /></SelectTrigger>
-                      <SelectContent><SelectGroup><SelectItem value="friendly">Friendly match</SelectItem>{tournaments.map((tournament) => <SelectItem key={tournament.id} value={tournament.id}>{tournament.name}</SelectItem>)}</SelectGroup></SelectContent>
-                    </Select>
-                  )} />
+                  <Controller
+                    control={form.control}
+                    name="tournamentId"
+                    render={({ field }) => {
+                      const selectedTournament = field.value ? tournamentForId(field.value) : null
+                      return (
+                        <SearchableSelect<Tournament>
+                          value={selectedTournament}
+                          onChange={(tournament) => field.onChange(tournament?.id ?? "")}
+                          placeholder="Search tournament"
+                          searchFn={searchTournaments}
+                          allowCreate
+                          createLabel="Create new tournament"
+                          onCreate={createTournament}
+                          disabled={!canManage}
+                          renderOption={(tournament) => <span className="truncate">{tournament.name}</span>}
+                          renderSelected={(tournament) => tournament.name}
+                        />
+                      )
+                    }}
+                  />
+                  {form.formState.errors.tournamentId && <p className="text-sm text-destructive">{form.formState.errors.tournamentId.message}</p>}
                 </div>
                 <div className="flex flex-col gap-2"><Label htmlFor="venue">Venue</Label><div className="relative"><MapPin className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input id="venue" className="pl-9" placeholder="City Ground" {...form.register("venue")} /></div>{form.formState.errors.venue && <p className="text-sm text-destructive">{form.formState.errors.venue.message}</p>}</div>
               </div>

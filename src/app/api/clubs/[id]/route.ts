@@ -64,11 +64,25 @@ export async function DELETE(
     const { id } = await params
     const session = await requireAuth(req)
     requireSuperadmin(session)
-    await db.club.delete({ where: { id } })
+    const club = await db.club.findUnique({ where: { id }, select: { id: true } })
+    if (!club) return errorResponse(404, "Club not found", "NOT_FOUND")
+
+    // A club cannot be removed while it is still a fixture participant. Deleting
+    // its matches first also cascades their innings, deliveries and squads;
+    // deleting the club then cascades its players and memberships.
+    await db.$transaction([
+      db.match.deleteMany({
+        where: { OR: [{ homeClubId: id }, { awayClubId: id }] },
+      }),
+      db.club.delete({ where: { id } }),
+    ])
     return NextResponse.json({ ok: true })
   } catch (e: any) {
     if (e?.status === 401 || e?.status === 403) return errorResponse(e.status, e.message, e.code)
     if (e?.code === "P2025") return errorResponse(404, "Club not found", "NOT_FOUND")
+    if (e?.code === "P2003") {
+      return errorResponse(409, "The club is still referenced by another record", "CLUB_IN_USE")
+    }
     return errorResponse(500, e.message ?? "Unable to delete the club", "SERVER_ERROR")
   }
 }
