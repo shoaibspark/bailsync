@@ -55,7 +55,7 @@ const adminNavigation: NavItem[] = [
 const bottomNavigation: NavItem[] = [
   { href: "/", label: "Home", icon: LayoutDashboard },
   { href: "/matches", label: "Matches", icon: Trophy },
-  { href: "/tournaments", label: "Series", icon: CalendarDays, requiresAuth: true },
+  { href: "/tournaments", label: "Tournaments", icon: CalendarDays, requiresAuth: true },
   { href: "/clubs", label: "Clubs", icon: UsersRound, requiresAuth: true },
   { href: "/players", label: "Players", icon: UserRound, requiresAuth: true },
 ]
@@ -263,18 +263,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <main id="main-content" tabIndex={-1} className="min-h-[calc(100vh-4rem)] pb-[calc(5rem+env(safe-area-inset-bottom))] outline-none lg:pb-0">
+      <main id="main-content" tabIndex={-1} className="min-h-[calc(100vh-4rem)] pb-[calc(5.25rem+env(safe-area-inset-bottom))] outline-none lg:pb-0">
         {children}
       </main>
 
       <nav
-        className="fixed inset-x-0 bottom-0 z-50 border-t bg-background/95 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-8px_30px_rgba(15,23,42,0.06)] backdrop-blur-xl lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-50 border-t border-border/60 bg-background/90 pb-[max(0.375rem,env(safe-area-inset-bottom))] pt-1.5 backdrop-blur-xl lg:hidden"
         aria-label="Primary sections"
       >
-        <div
-          className="mx-auto grid max-w-lg gap-0"
-          style={{ gridTemplateColumns: `repeat(${Math.max(visibleBottomNavigation.length, 1)}, minmax(0, 1fr))` }}
-        >
+        <div className="mx-auto flex max-w-lg items-stretch justify-center gap-1 px-1">
           {visibleBottomNavigation.map((item) => {
             const active = isActive(pathname, item.href)
             const Icon = item.icon
@@ -285,12 +282,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 prefetch={item.requiresAuth ? false : undefined}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[10px] font-medium transition-colors sm:min-h-12 sm:gap-1 sm:text-[11px]",
-                  active ? "text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  "group flex min-w-0 max-w-24 flex-1 touch-manipulation select-none flex-col items-center gap-1 rounded-xl px-0.5 py-1 text-[10px] font-medium transition-colors",
+                  active ? "text-primary" : "text-muted-foreground",
                 )}
               >
-                <Icon className={cn("size-4 sm:size-5", active && "stroke-[2.5]")} />
-                <span className="max-w-full truncate">{item.label}</span>
+                <span
+                  className={cn(
+                    "flex h-7 w-11 items-center justify-center rounded-full transition-all group-active:scale-95",
+                    active ? "bg-primary/10" : "group-hover:bg-muted",
+                  )}
+                >
+                  <Icon className={cn("size-[18px]", active && "stroke-[2.5]")} />
+                </span>
+                <span className="max-w-full truncate leading-none">{item.label}</span>
               </Link>
             )
           })}

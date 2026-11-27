@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
  * the tab bar or the device safe area. Header buttons take over from `sm` up.
  */
 const floatingClass =
-  "fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-4 z-40 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg shadow-primary/30 transition hover:bg-primary/90 active:scale-95 disabled:pointer-events-none disabled:opacity-50 sm:hidden [&_svg]:size-6"
+  "fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 z-40 inline-flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg shadow-primary/30 transition hover:bg-primary/90 active:scale-95 disabled:pointer-events-none disabled:opacity-50 sm:hidden [&_svg]:size-6"
 
 export function FloatingActionLink({ className, ...props }: ComponentProps<typeof Link>) {
   return <Link className={cn(floatingClass, className)} {...props} />
