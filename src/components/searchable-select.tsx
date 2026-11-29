@@ -35,6 +35,12 @@ interface SearchableSelectProps<T> {
    * background; remote matches are appended when they arrive.
    */
   localSearchFn?: (query: string) => T[]
+  /**
+   * Preloaded local data (e.g. from IndexedDB) shown instantly when the
+   * popover opens, before `searchFn` resolves. `searchFn` still runs in the
+   * background and its results replace the local list when they arrive.
+   */
+  localOptions?: T[]
   renderOption: (item: T) => React.ReactNode
   renderSelected?: (item: T) => React.ReactNode
   disabled?: boolean
@@ -54,6 +60,7 @@ export function SearchableSelect<T extends { id: number | string }>({
   label,
   searchFn,
   localSearchFn,
+  localOptions,
   renderOption,
   renderSelected,
   disabled = false,
@@ -77,6 +84,8 @@ export function SearchableSelect<T extends { id: number | string }>({
   const [pendingEnter, setPendingEnter] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [isOpen, setIsOpen] = useState(false)
+  // Local (IndexedDB) data shown instantly on open, before the API resolves.
+  const [localData, setLocalData] = useState<T[]>([])
   // Remote (debounced) results for the local-first search mode.
   const [remoteResults, setRemoteResults] = useState<T[]>([])
   const [remoteQuery, setRemoteQuery] = useState<string | null>(null)
@@ -115,17 +124,22 @@ export function SearchableSelect<T extends { id: number | string }>({
   const getSearchKeyRef = useRef(getSearchKey)
   getSearchKeyRef.current = getSearchKey
   // Instant local results — recomputed on every keystroke, no debounce.
-  const localOptions = useMemo(() => {
+  const computedLocalOptions = useMemo(() => {
     if (!hasLocalSearch || !localSearchFn) return [] as T[]
     return localSearchFn(searchQuery)
   }, [hasLocalSearch, localSearchFn, searchQuery])
+
+  // Keep preloaded localOptions in sync (e.g. fresh IndexedDB reads).
+  useEffect(() => {
+    setLocalData(localOptions ?? [])
+  }, [localOptions])
 
   // What the list actually renders: local matches first, then any remote
   // matches that arrived for the exact query currently typed.
   const effectiveOptions = useMemo(() => {
     if (!hasLocalSearch) return options
     const keyOf = (item: T) => getSearchKey(item)
-    let base = localOptions
+    let base = computedLocalOptions
     if (
       value &&
       valueKey &&
@@ -137,7 +151,7 @@ export function SearchableSelect<T extends { id: number | string }>({
     if (remoteQuery !== searchQuery) return base
     const seen = new Set(base.map(keyOf))
     return [...base, ...remoteResults.filter((item) => !seen.has(keyOf(item)))]
-  }, [hasLocalSearch, options, localOptions, remoteQuery, remoteResults, searchQuery, value, valueKey, getSearchKey])
+  }, [hasLocalSearch, options, computedLocalOptions, remoteQuery, remoteResults, searchQuery, value, valueKey, getSearchKey])
 
   const closeAndReset = () => {
     setIsOpen(false)
@@ -202,6 +216,14 @@ export function SearchableSelect<T extends { id: number | string }>({
     const keyOf = (item: T) => getSearchKeyRef.current(item)
     let cancelled = false
     setIsLoading(true)
+
+    // Show preloaded local data instantly while the API call is in flight.
+    const initialLocal = localData.filter((item) => {
+      if (!searchQuery.trim()) return true
+      return keyOf(item).toLowerCase().includes(searchQuery.toLowerCase())
+    })
+    setOptions(initialLocal)
+
     const cached = queryCache.current.get(debouncedQuery)
     if (cached) {
       const next =
@@ -242,7 +264,7 @@ export function SearchableSelect<T extends { id: number | string }>({
     return () => {
       cancelled = true
     }
-  }, [debouncedQuery, isOpen, valueKey, hasLocalSearch])
+  }, [debouncedQuery, isOpen, valueKey, hasLocalSearch, localData, searchQuery])
 
   // Keep the first visible row highlighted as the user types in local-first
   // mode. Remote arrivals must not steal the arrow-key selection.

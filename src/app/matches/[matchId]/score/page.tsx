@@ -17,6 +17,7 @@ import { apiJson, isNetworkError } from "@/lib/api-client"
 import { offlineQueue, flushQueue } from "@/lib/offline-queue"
 import { readLocal, writeLocal } from "@/lib/local-cache"
 import { useMatchStream } from "@/hooks/use-match-stream"
+import { useCachedData } from "@/hooks/use-cached-data"
 import { formatOvers, formatStrikeRate } from "@/lib/cricket-engine/formatters"
 import { computeDisplayState } from "@/lib/cricket-engine/optimistic"
 import {
@@ -204,6 +205,13 @@ export default function ScoringConsole() {
 
   const serverState = stream.state ?? cachedState
   const isLoading = !serverState && (stream.connecting || stream.reconnecting)
+
+  // Preload all players/clubs from IndexedDB (instant) and refresh from API
+  // in the background so SearchableSelect popovers show local data first.
+  const playersCache = useCachedData<ClubPlayer[]>("players:list", () =>
+    apiJson<ClubPlayer[]>("/api/players"),
+  )
+  const cachedPlayers = playersCache.data ?? []
 
   // Names from the server plus players created during this innings, so a newly
   // typed name is shown before the next state frame arrives.
@@ -803,6 +811,7 @@ export default function ScoringConsole() {
             const results = await searchPlayers(clubId, query)
             return isSelectable ? results.filter(isSelectable) : results
           }}
+          localOptions={cachedPlayers.filter((p) => p.clubId === clubId)}
           allowCreate
           createLabel="Create new player"
           onCreate={(name) => createPlayer(clubId, name)}
