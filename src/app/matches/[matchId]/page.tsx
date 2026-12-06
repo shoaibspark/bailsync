@@ -68,7 +68,13 @@ function inningsSummary(innings: InningsState | null) {
 export default function MatchPage() {
   const { matchId } = useParams<{ matchId: string }>()
   const router = useRouter()
-  const { state: streamState, connected, connecting, reconnecting } = useMatchStream(matchId)
+  const {
+    state: streamState,
+    acceptState: acceptStreamState,
+    connected,
+    connecting,
+    reconnecting,
+  } = useMatchStream(matchId)
   const { session, status } = useSession()
   const sessionLoading = status === "loading"
   const [managing, setManaging] = useState(false)
@@ -99,13 +105,14 @@ export default function MatchPage() {
     ;(async () => {
       try {
         const data = await apiJson<MatchState>(`/api/matches/${matchId}/state`, { cache: "no-store" })
+        acceptStreamState(data)
         setCachedState(data)
         await writeLocal(CACHE_KEY(matchId), data).catch(() => {})
       } catch {
         // fall back to whatever cache/stream provides
       }
     })()
-  }, [matchId])
+  }, [acceptStreamState, matchId])
 
   useEffect(() => {
     if (streamState) setCachedState(streamState)
@@ -348,11 +355,31 @@ export default function MatchPage() {
     state.matchStatus === "COMPLETED" ||
     state.matchStatus === "ABANDONED" ||
     (state.resultType !== "none" && state.resultType !== "tie")
+  const tieBreakRound = Math.max(1, Math.ceil((state.currentInningsNumber - 2) / 2))
+  const tieBreakInProgress =
+    state.resultType === "tie" &&
+    !matchComplete &&
+    state.currentInningsNumber > 2 &&
+    Boolean(innings && !innings.isCompleted)
+  const tieBreakStatus =
+    state.resultType === "tie" && !matchComplete
+      ? tieBreakInProgress
+        ? `Super Over ${tieBreakRound} live`
+        : "Tie-break needed"
+      : null
+  const tieBreakDescription =
+    state.currentInningsNumber <= 2
+      ? "The regulation innings are level. Play a one-over Super Over with two wickets per team."
+      : tieBreakInProgress
+        ? `Super Over ${tieBreakRound} is underway. Each team gets one over and two wickets.`
+        : `Super Over ${tieBreakRound} finished level. Start the next one-over round; batting order alternates, with two wickets per team.`
   const matchStatusLabel =
     state.matchStatus === "ABANDONED"
       ? "Abandoned"
       : matchComplete
         ? "Completed"
+        : tieBreakStatus
+          ? tieBreakStatus
         : state.matchStatus === "INNINGS_BREAK"
         ? "Innings break"
         : state.matchStatus === "SCHEDULED"
@@ -383,17 +410,21 @@ export default function MatchPage() {
           {state.resultSummary && (
             <p className="mt-2 text-sm font-medium text-foreground">{state.resultSummary}</p>
           )}
-          {state.resultType === "tie" && !matchComplete && (
-            <p className="mt-2 text-sm text-muted-foreground">
-              The match is tied. Continue to the scoring console to play a one-over Super Over with two wickets per team.
-            </p>
+          {tieBreakStatus && (
+            <Alert className="mt-4 border-primary/30 bg-primary/5">
+              <Trophy aria-hidden="true" />
+              <AlertTitle>
+                {tieBreakInProgress ? `Super Over ${tieBreakRound} in progress` : "Match tied — Super Over needed"}
+              </AlertTitle>
+              <AlertDescription>{tieBreakDescription}</AlertDescription>
+            </Alert>
           )}
         </div>
         <div className="flex flex-wrap gap-2">
           {!matchComplete && (
             <>
               <Button asChild variant="outline" size="sm" className="h-11 sm:h-8"><Link href={setupHref}><Settings2 />Setup</Link></Button>
-              <Button asChild size="sm" className="h-11 sm:h-8"><Link href={scoreHref}>{state.resultType === "tie" ? "Start Super Over" : "Scoring console"}<ArrowRight /></Link></Button>
+              <Button asChild size="sm" className="h-11 sm:h-8"><Link href={scoreHref}>{tieBreakStatus ? tieBreakInProgress ? "Continue Super Over" : "Start Super Over" : "Scoring console"}<ArrowRight /></Link></Button>
             </>
           )}
           {sessionLoading ? (
