@@ -148,6 +148,24 @@ describe("cricket engine", () => {
     expect(s.strikerId).toBe("s2")
   })
 
+  it("does not complete innings after 19 overs of a 20-over match", () => {
+    const events = []
+    for (let i = 1; i <= 19 * 6; i++) events.push(event({ sequenceNumber: i, runsScored: 0, overNumber: Math.floor((i - 1) / 6) + 1, ballInOver: ((i - 1) % 6) + 1 }))
+    const s = state(events)
+    expect(s.overs).toBe("19.0")
+    expect(s.isCompleted).toBe(false)
+    expect(s.completionReason).toBe("none")
+  })
+
+  it("completes innings after 20 overs of a 20-over match", () => {
+    const events = []
+    for (let i = 1; i <= 20 * 6; i++) events.push(event({ sequenceNumber: i, runsScored: 0, overNumber: Math.floor((i - 1) / 6) + 1, ballInOver: ((i - 1) % 6) + 1 }))
+    const s = state(events)
+    expect(s.overs).toBe("20.0")
+    expect(s.isCompleted).toBe(true)
+    expect(s.completionReason).toBe("overs_done")
+  })
+
   it("wicket on last ball of over + end-of-over rotation handled", () => {
     const events = []
     for (let i = 1; i <= 5; i++) events.push(event({ sequenceNumber: i, runsScored: 0 }))

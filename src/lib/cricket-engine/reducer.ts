@@ -128,7 +128,7 @@ export function computeInningsState(
   }
 
   function isInningsOverLimit(): boolean {
-    return overNumber >= oversPerInnings
+    return overNumber > oversPerInnings
   }
 
   function maxOversReached(bowlerId: string): boolean {
