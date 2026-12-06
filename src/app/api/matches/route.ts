@@ -2,6 +2,8 @@ import type { NextRequest } from "next/server"
 import { z } from "zod"
 import { db } from "@/lib/db"
 import { requireAuth, requireManager, requireMatchManager, errorResponse, json, parseBody } from "@/lib/api"
+import { getMatchStateSnapshot, persistMatchOutcome } from "@/lib/cricket-engine/match-state"
+import { matchPersistenceFields } from "@/lib/cricket-engine/match-lifecycle"
 
 const matchSchema = z.object({
   tournamentId: z.string().uuid().optional(),
@@ -24,7 +26,26 @@ export async function GET(req: NextRequest) {
     include: { homeClub: true, awayClub: true, tournament: true, innings: true },
     orderBy: { createdAt: "desc" },
   })
-  return json(matches)
+  const reconciled = new Map<string, (typeof matches)[number]>()
+  await Promise.all(
+    matches
+      .filter((match) => match.status === "LIVE" || match.status === "INNINGS_BREAK")
+      .map(async (match) => {
+        const state = await getMatchStateSnapshot(match.id)
+        if (!state) return
+        const fields = matchPersistenceFields(state)
+        if (
+          match.status !== fields.status ||
+          match.resultType !== fields.resultType ||
+          match.resultSummary !== fields.resultSummary ||
+          match.winnerClubId !== fields.winnerClubId
+        ) {
+          await persistMatchOutcome(match.id, state)
+        }
+        reconciled.set(match.id, { ...match, ...fields })
+      }),
+  )
+  return json(matches.map((match) => reconciled.get(match.id) ?? match))
 }
 
 export async function POST(req: NextRequest) {

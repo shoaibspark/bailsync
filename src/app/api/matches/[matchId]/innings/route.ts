@@ -2,14 +2,15 @@ import type { NextRequest } from "next/server"
 import { z } from "zod"
 import { db } from "@/lib/db"
 import { requireAuth, requireScorer, errorResponse, json, parseBody } from "@/lib/api"
-import { getMatchStateSnapshot } from "@/lib/cricket-engine/match-state"
+import { getMatchStateSnapshot, persistMatchOutcome } from "@/lib/cricket-engine/match-state"
+import { nextInningsNumber, superOverBattingClubIds } from "@/lib/cricket-engine/match-flow"
 import { sseHub } from "@/lib/realtime/sse-hub"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
 const createSchema = z.object({
-  inningsNumber: z.number().int().min(2).max(4).optional(),
+  inningsNumber: z.number().int().min(2).optional(),
 })
 
 export async function POST(
@@ -31,39 +32,65 @@ export async function POST(
     const state = await getMatchStateSnapshot(matchId)
     if (!state) return errorResponse(404, "Match not found", "NOT_FOUND")
 
-    const nextNumber = body.inningsNumber ?? 2
-    if (nextNumber !== 2) {
-      return errorResponse(400, "Only the second innings can be started from scoring", "INVALID_INNINGS")
+    if (!body.inningsNumber && state.currentInningsNumber >= 2) {
+      const current = [
+        state.innings1,
+        state.innings2,
+        ...(state.superOvers ?? [state.superOver1, state.superOver2]),
+      ].find((innings) => innings?.inningsNumber === state.currentInningsNumber)
+      const existing = match.innings.find((innings) => innings.inningsNumber === state.currentInningsNumber)
+      if (current && !current.isCompleted && existing) {
+        sseHub.publish(matchId, state)
+        return json({ innings: existing, created: false, state })
+      }
     }
 
-    const existing = match.innings.find((i) => i.inningsNumber === nextNumber)
+    const expectedNumber = nextInningsNumber(state)
+    const nextNumber = body.inningsNumber ?? expectedNumber
+    const existing = nextNumber
+      ? match.innings.find((i) => i.inningsNumber === nextNumber)
+      : undefined
     if (existing) {
       sseHub.publish(matchId, state)
       return json({ innings: existing, created: false, state })
     }
 
     const first = state.innings1
+    if (!expectedNumber || nextNumber !== expectedNumber) {
+      return errorResponse(409, "Complete the current innings before starting the next one", "INNINGS_IN_PROGRESS")
+    }
+
     if (!first || !first.isCompleted) {
       return errorResponse(409, "Complete the current innings before starting the next one", "INNINGS_IN_PROGRESS")
     }
+
+    const lastSuperOver = state.superOvers?.at(-1) ?? state.superOver2 ?? state.superOver1
+    const superOverSetup =
+      nextNumber >= 3
+        ? superOverBattingClubIds(nextNumber, first.battingClubId, first.bowlingClubId)
+        : null
+    const battingClubId = superOverSetup?.battingClubId ?? first.bowlingClubId
+    const bowlingClubId = superOverSetup?.bowlingClubId ?? first.battingClubId
+    const targetRuns =
+      nextNumber === 2
+        ? first.totalRuns + 1
+        : nextNumber >= 3 && nextNumber % 2 === 0
+          ? (lastSuperOver?.totalRuns ?? 0) + 1
+          : null
 
     const innings = await db.innings.create({
       data: {
         matchId,
         inningsNumber: nextNumber,
-        battingClubId: first.bowlingClubId,
-        bowlingClubId: first.battingClubId,
-        targetRuns: first.totalRuns + 1,
+        battingClubId,
+        bowlingClubId,
+        targetRuns,
       },
     })
 
-    await db.match.update({
-      where: { id: matchId },
-      data: { status: "LIVE" },
-    })
-
-    const nextState = await getMatchStateSnapshot(matchId)
-    if (!nextState) return errorResponse(404, "Match not found", "NOT_FOUND")
+    const freshState = await getMatchStateSnapshot(matchId)
+    if (!freshState) return errorResponse(404, "Match not found", "NOT_FOUND")
+    const nextState = await persistMatchOutcome(matchId, freshState)
     sseHub.publish(matchId, nextState)
 
     return json({ innings, created: true, state: nextState })

@@ -6,6 +6,7 @@ import { Award, ChevronRight, Circle } from "lucide-react"
 import { useMatchStream } from "@/hooks/use-match-stream"
 import { formatStrikeRate } from "@/lib/cricket-engine/formatters"
 import { AnimatedNumber } from "@/components/animated-number"
+import type { InningsState } from "@/lib/cricket-engine/types"
 
 export default function OverlayPage() {
   const { matchId } = useParams<{ matchId: string }>()
@@ -13,7 +14,29 @@ export default function OverlayPage() {
   const { state, connected } = useMatchStream(matchId)
   const [banner, setBanner] = useState<{ kind: "4" | "6" | "W"; text: string } | null>(null)
   const lastSequence = useRef(0)
-  const innings = state?.currentInningsNumber === 2 ? state.innings2 : state?.innings1
+  const allInnings = state
+    ? [
+        state.innings1,
+        state.innings2,
+        ...(state.superOvers?.length ? state.superOvers : [state.superOver1, state.superOver2]),
+      ].filter((entry): entry is InningsState => entry !== null && entry !== undefined)
+    : []
+  const matchComplete = Boolean(
+    state &&
+      (state.matchStatus === "COMPLETED" ||
+        state.matchStatus === "ABANDONED" ||
+        (state.resultType !== "none" && state.resultType !== "tie")),
+  )
+  const innings = state
+    ? matchComplete
+      ? allInnings.at(-1) ?? null
+      : state.currentInningsNumber === 1
+      ? state.innings1
+      : state.currentInningsNumber === 2
+        ? state.innings2
+        : state.superOvers?.find((item) => item.inningsNumber === state.currentInningsNumber) ??
+          (state.currentInningsNumber === 3 ? state.superOver1 : state.superOver2)
+    : null
   const striker = innings?.batters.find((batter) => batter.isOnStrike)
   const nonStriker = innings?.batters.find((batter) => batter.playerId === innings.nonStrikerId)
   const bowler = innings?.bowlers.find((item) => item.isCurrent)
@@ -58,7 +81,7 @@ export default function OverlayPage() {
           <div className="mb-1 flex items-center gap-3">
             <div className="size-2 rounded-full bg-green-400 animate-pulse" />
             <span className="truncate text-xs font-bold uppercase tracking-wider sm:text-sm">
-              {battingTeam} · Innings {innings?.inningsNumber ?? 1}
+              {battingTeam} · {innings?.isSuperOver ? `Super Over ${Math.ceil((innings.inningsNumber - 2) / 2)}` : `Innings ${innings?.inningsNumber ?? 1}`}
             </span>
             {target !== undefined && target !== null && (
               <span className="text-xs font-bold uppercase tracking-wider text-amber-300">Target {target}</span>

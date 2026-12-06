@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type SVGProps } from
 import Link from "next/link"
 import { useParams } from "next/navigation"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { SearchableSelect, searchJson } from "@/components/searchable-select"
@@ -20,6 +20,7 @@ import { useMatchStream } from "@/hooks/use-match-stream"
 import { useCachedData } from "@/hooks/use-cached-data"
 import { formatOvers, formatStrikeRate } from "@/lib/cricket-engine/formatters"
 import { computeDisplayState } from "@/lib/cricket-engine/optimistic"
+import { nextInningsNumber, superOverBattingClubIds } from "@/lib/cricket-engine/match-flow"
 import {
   ALL_WICKET_TYPES,
   cancelStepsForDelivery,
@@ -37,8 +38,13 @@ import { Skeleton } from "@/components/ui/skeleton"
 
 const CACHE_KEY = (matchId: string) => `match:state:${matchId}`
 const REMEMBER_KEY = (clubId: string) => `bailsync:remembered:${clubId}`
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const RUN_OPTIONS = [0, 1, 2, 3, 4, 6]
 const WICKET_RUN_OPTIONS = [0, 1, 2, 3]
+
+function isUuid(value: string | null | undefined): value is string {
+  return typeof value === "string" && UUID_PATTERN.test(value)
+}
 
 type ActivePromptKind = "none" | "opening" | "dismissal" | "nextBatsman" | "nextBowler"
 type ClubPlayer = { id: string; name: string; clubId: string }
@@ -61,10 +67,24 @@ type BatterView = {
 
 function selectedInnings(state: MatchState | null): InningsState | null {
   if (!state) return null
+  const allInnings = [
+    state.innings1,
+    state.innings2,
+    ...(state.superOvers?.length ? state.superOvers : [state.superOver1, state.superOver2]),
+  ].filter((entry): entry is InningsState => entry !== null && entry !== undefined)
+  if (
+    state.matchStatus === "COMPLETED" ||
+    state.matchStatus === "ABANDONED" ||
+    (state.resultType !== "none" && state.resultType !== "tie")
+  ) {
+    return allInnings.at(-1) ?? null
+  }
   if (state.currentInningsNumber === 1) return state.innings1
   if (state.currentInningsNumber === 2) return state.innings2
-  if (state.currentInningsNumber === 3) return state.superOver1
-  return state.superOver2
+  return (
+    state.superOvers?.find((innings) => innings.inningsNumber === state.currentInningsNumber) ??
+    (state.currentInningsNumber === 3 ? state.superOver1 : state.superOver2)
+  )
 }
 
 function batterView(
@@ -164,8 +184,10 @@ function mergePlayers(current: ClubPlayer[], next: ClubPlayer[]): ClubPlayer[] {
 export default function ScoringConsole() {
   const { matchId } = useParams<{ matchId: string }>()
   const stream = useMatchStream(matchId)
+  const acceptStreamState = stream.acceptState
 
   const [cachedState, setCachedState] = useState<MatchState | null>(null)
+  const [validatedMatchId, setValidatedMatchId] = useState<string | null>(null)
   const [online, setOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true)
   const [pending, setPending] = useState(0)
   const [submitting, setSubmitting] = useState(false)
@@ -204,6 +226,7 @@ export default function ScoringConsole() {
   const overPromptRef = useRef("")
 
   const serverState = stream.state ?? cachedState
+  const stateReady = !online || validatedMatchId === matchId
   const isLoading = !serverState && (stream.connecting || stream.reconnecting)
 
   // Preload all players/clubs from IndexedDB (instant) and refresh from API
@@ -232,6 +255,29 @@ export default function ScoringConsole() {
       active = false
     }
   }, [matchId])
+
+  useEffect(() => {
+    if (!online) return
+    let active = true
+    apiJson<MatchState>(`/api/matches/${matchId}/state`, { cache: "no-store" })
+      .then((state) => {
+        if (!active) return
+        acceptStreamState(state)
+        setCachedState(state)
+        setValidatedMatchId(matchId)
+      })
+      .catch((cause: unknown) => {
+        if (!active) return
+        if (isNetworkError(cause)) {
+          setOnline(false)
+          return
+        }
+        toast.error(cause instanceof Error ? cause.message : "Unable to refresh match state")
+      })
+    return () => {
+      active = false
+    }
+  }, [acceptStreamState, matchId, online])
 
   useEffect(() => {
     if (!serverState) return
@@ -375,6 +421,7 @@ export default function ScoringConsole() {
       ),
     ]
   }, [innings?.playingXI, playerNames, battingClubId, localPlayers])
+  const openingBatters = battingClubPlayers
 
   const bowlingClubPlayers = useMemo<ClubPlayer[]>(() => {
     const xi = (innings?.bowlingXI ?? []).map((id) => ({
@@ -468,11 +515,12 @@ export default function ScoringConsole() {
     const rememberedBowler = readRemembered(bowlingClubId)
 
     setSelectedOpeningBatters((prev) => {
-      if (prev.length === 2) return prev
-      const preferred = battingClubPlayers
+      const retained = prev.filter((id) => openingBatters.some((player) => player.id === id))
+      if (retained.length === 2) return retained
+      const preferred = openingBatters
         .filter((player) => rememberedBatters.includes(player.id))
         .map((player) => player.id)
-      const chosen = preferred.length >= 2 ? preferred.slice(0, 2) : battingClubPlayers.slice(0, 2).map((p) => p.id)
+      const chosen = preferred.length >= 2 ? preferred.slice(0, 2) : openingBatters.slice(0, 2).map((p) => p.id)
       return chosen
     })
     setSelectedOpeningBowler((prev) => {
@@ -480,7 +528,7 @@ export default function ScoringConsole() {
       const preferred = bowlingClubPlayers.find((player) => rememberedBowler.includes(player.id))
       return preferred?.id ?? bowlingClubPlayers[0]?.id ?? ""
     })
-  }, [battingClubId, bowlingClubId, battingKey, bowlingKey, battingClubPlayers, bowlingClubPlayers])
+  }, [battingClubId, bowlingClubId, battingKey, bowlingKey, openingBatters, bowlingClubPlayers])
 
   const inningsKey = innings ? `${innings.inningsId}:${innings.inningsNumber}` : ""
 
@@ -575,6 +623,14 @@ export default function ScoringConsole() {
 
   const recordDelivery = useCallback(
     (payload: Partial<Omit<BallEventInput, "sequenceNumber">>) => {
+      if (!stateReady) {
+        toast.error("Refreshing match state. Please wait before scoring.")
+        return
+      }
+      if (!isUuid(inningsId)) {
+        toast.error("This innings is not available on the server. Refresh match state before scoring.")
+        return
+      }
       if (!inningsId || !striker || !nonStriker || !effectiveBowlerId) {
         toast.error("Select the openers and a bowler before recording a delivery")
         return
@@ -600,11 +656,15 @@ export default function ScoringConsole() {
       setAdds((prev) => [...prev, event])
       postDelivery(event)
     },
-    [inningsId, striker, nonStriker, effectiveBowlerId, matchId, postDelivery],
+    [inningsId, striker, nonStriker, effectiveBowlerId, matchId, postDelivery, stateReady],
   )
 
   const sync = async () => {
-    if (!inningsId) return
+    if (!isUuid(inningsId)) {
+      toast.error("This innings is not available on the server. Refresh match state before syncing.")
+      return
+    }
+    if (!stateReady) return
     setSubmitting(true)
     try {
       const result = await flushQueue(matchId, inningsId)
@@ -622,6 +682,10 @@ export default function ScoringConsole() {
   }
 
   const undo = async () => {
+    if (!stateReady || !isUuid(inningsId)) {
+      toast.error("Refreshing match state. Please wait before changing the score.")
+      return
+    }
     setSubmitting(true)
     let deletedSequence: number | undefined
     try {
@@ -811,7 +875,7 @@ export default function ScoringConsole() {
             const results = await searchPlayers(clubId, query)
             return isSelectable ? results.filter(isSelectable) : results
           }}
-          localOptions={cachedPlayers.filter((p) => p.clubId === clubId)}
+          localOptions={cachedPlayers.filter((p) => p.clubId === clubId && (!isSelectable || isSelectable(p)))}
           allowCreate
           createLabel="Create new player"
           onCreate={(name) => createPlayer(clubId, name)}
@@ -836,18 +900,24 @@ export default function ScoringConsole() {
               {playerSearchableSelect(
                 "Striker",
                 selectedOpeningBatters[0] ?? null,
-                battingClubPlayers.filter((player) => player.id !== selectedOpeningBatters[1]),
+                openingBatters.filter((player) => player.id !== selectedOpeningBatters[1]),
                 battingClubId,
                 (value) => setSelectedOpeningBatters([value ?? "", selectedOpeningBatters[1] ?? ""]),
                 "Select striker",
+                (player) =>
+                  openingBatters.some((eligible) => eligible.id === player.id) &&
+                  player.id !== selectedOpeningBatters[1],
               )}
               {playerSearchableSelect(
                 "Non-striker",
                 selectedOpeningBatters[1] ?? null,
-                battingClubPlayers.filter((player) => player.id !== selectedOpeningBatters[0]),
+                openingBatters.filter((player) => player.id !== selectedOpeningBatters[0]),
                 battingClubId,
                 (value) => setSelectedOpeningBatters([selectedOpeningBatters[0] ?? "", value ?? ""]),
                 "Select non-striker",
+                (player) =>
+                  openingBatters.some((eligible) => eligible.id === player.id) &&
+                  player.id !== selectedOpeningBatters[0],
               )}
               {playerSearchableSelect(
                 "Opening bowler",
@@ -1115,13 +1185,65 @@ export default function ScoringConsole() {
     )
   }
 
-  const canStartNextInnings = Boolean(innings?.isCompleted && innings.inningsNumber === 1 && !displayState?.innings2)
-  const matchComplete = Boolean(displayState && displayState.resultType !== "none")
-  const canScore = !submitting && !innings?.isCompleted && Boolean(striker && nonStriker && effectiveBowlerId)
+  const nextNumber = displayState ? nextInningsNumber(displayState) : null
+  const canStartNextInnings = stateReady && nextNumber !== null && Boolean(innings?.isCompleted)
+  const matchComplete = Boolean(
+    displayState &&
+      (displayState.matchStatus === "COMPLETED" ||
+        (displayState.resultType !== "none" && displayState.resultType !== "tie")),
+  )
+  const tieAwaitingSuperOver = Boolean(
+    !matchComplete &&
+      displayState?.resultType === "tie" &&
+      nextNumber !== null &&
+      nextNumber >= 3 &&
+      nextNumber % 2 === 1,
+  )
+  const superOverInningsBreak = Boolean(
+    !matchComplete &&
+      displayState?.resultType === "tie" &&
+      innings.isSuperOver &&
+      innings.isCompleted &&
+      nextNumber !== null &&
+      nextNumber >= 4 &&
+      nextNumber % 2 === 0,
+  )
+  const superOverRound = tieAwaitingSuperOver && nextNumber !== null
+    ? Math.ceil((nextNumber - 2) / 2)
+    : null
+  const nextSuperOverBattingClubId =
+    displayState?.innings1 && nextNumber !== null && nextNumber >= 3
+      ? superOverBattingClubIds(
+          nextNumber,
+          displayState.innings1.battingClubId,
+          displayState.innings1.bowlingClubId,
+        ).battingClubId
+      : null
+  const nextSuperOverBattingClubName =
+    nextSuperOverBattingClubId === displayState?.innings1?.battingClubId
+      ? displayState.innings1?.battingClubName
+      : displayState?.innings1?.bowlingClubName
+  const lastSuperOver =
+    displayState?.superOvers?.at(-1) ?? displayState?.superOver2 ?? displayState?.superOver1
+  const nextSuperOverTarget =
+    nextNumber !== null && nextNumber >= 4 && nextNumber % 2 === 0
+      ? (lastSuperOver?.totalRuns ?? 0) + 1
+      : null
+  const canScore =
+    stateReady &&
+    isUuid(inningsId) &&
+    !submitting &&
+    !matchComplete &&
+    !innings?.isCompleted &&
+    Boolean(striker && nonStriker && effectiveBowlerId)
 
   const matchSummary = (() => {
     if (!displayState) return null
-    const inningsList = [displayState.innings1, displayState.innings2, displayState.superOver1, displayState.superOver2].filter(Boolean) as NonNullable<typeof displayState.innings1>[]
+    const inningsList = [
+      displayState.innings1,
+      displayState.innings2,
+      ...(displayState.superOvers ?? [displayState.superOver1, displayState.superOver2]),
+    ].filter((entry): entry is InningsState => entry !== null)
     const batters = inningsList.flatMap((inn) => (inn.batters ?? []).map((b) => ({ ...b, inningsNumber: inn.inningsNumber, team: inn.battingClubName })))
     const bowlers = inningsList.flatMap((inn) => (inn.bowlers ?? []).map((b) => ({ ...b, inningsNumber: inn.inningsNumber, team: inn.bowlingClubName })))
     const topBatter = [...batters].sort((a, b) => (b.runs - a.runs) || (a.balls - b.balls) || ((b.fours + b.sixes * 2) - (a.fours + a.sixes * 2)))[0]
@@ -1133,11 +1255,12 @@ export default function ScoringConsole() {
   })()
 
   const startNextInnings = async () => {
+    if (nextNumber === null || !stateReady) return
     setSubmitting(true)
     try {
       const { state: next } = await apiJson<{ state: MatchState }>(`/api/matches/${matchId}/innings`, {
         method: "POST",
-        body: {},
+        body: { inningsNumber: nextNumber },
       })
       stream.acceptState(next)
       setCachedState(next)
@@ -1146,8 +1269,9 @@ export default function ScoringConsole() {
       setPendingBowlerId(null)
       openingPromptRef.current = ""
       overPromptRef.current = ""
-      setAnnouncement("Next innings started")
-      toast.success("Next innings started")
+      const message = nextNumber >= 3 ? "Super Over started" : "Next innings started"
+      setAnnouncement(message)
+      toast.success(message)
     } catch (cause: any) {
       toast.error(cause.message ?? "Unable to start next innings")
     } finally {
@@ -1171,9 +1295,11 @@ export default function ScoringConsole() {
           <Button asChild variant="outline" size="sm">
             <Link href={`/matches/${matchId}`}>Match centre</Link>
           </Button>
-          <Button asChild variant="ghost" size="sm">
-            <Link href={`/matches/${matchId}/setup`}>Setup</Link>
-          </Button>
+          {!matchComplete && !tieAwaitingSuperOver && !superOverInningsBreak && (
+            <Button asChild variant="ghost" size="sm">
+              <Link href={`/matches/${matchId}/setup`}>Setup</Link>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1182,16 +1308,36 @@ export default function ScoringConsole() {
           <CardHeader className="border-b bg-muted/30 px-4 py-3 sm:px-6">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
-                <CardTitle>Live score</CardTitle>
+                <CardTitle>
+                  {matchComplete
+                    ? "Final score"
+                    : tieAwaitingSuperOver
+                    ? "Tied score"
+                    : superOverInningsBreak
+                      ? "Super Over score"
+                      : innings.isCompleted
+                        ? "Innings score"
+                        : "Live score"}
+                </CardTitle>
                 <CardDescription className="mt-1 truncate text-xs sm:text-sm">
                   {innings.battingClubName} batting · {innings.bowlingClubName} bowling
                 </CardDescription>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <Badge variant={online ? "secondary" : "destructive"}>{online ? "Online" : "Offline"}</Badge>
-                {stream.connected && <Badge variant="outline">Live</Badge>}
+                {matchComplete ? (
+                  <Badge variant="default">Completed</Badge>
+                ) : tieAwaitingSuperOver ? (
+                  <Badge variant="secondary">Tied · Super Over next</Badge>
+                ) : superOverInningsBreak ? (
+                  <Badge variant="outline">Super Over innings break</Badge>
+                ) : displayState?.matchStatus === "INNINGS_BREAK" ? (
+                  <Badge variant="outline">Innings break</Badge>
+                ) : stream.connected ? (
+                  <Badge variant="outline">Live</Badge>
+                ) : null}
                 {pending > 0 && <Badge variant="outline">{pending} queued</Badge>}
-                {innings.isCompleted && <Badge variant="outline">Complete</Badge>}
+                {innings.isCompleted && !tieAwaitingSuperOver && !superOverInningsBreak && <Badge variant="outline">Complete</Badge>}
               </div>
             </div>
           </CardHeader>
@@ -1199,7 +1345,7 @@ export default function ScoringConsole() {
             <div className="grid gap-3 sm:flex sm:items-end sm:justify-between">
               <div className="min-w-0">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                  Innings {innings.inningsNumber}
+                  {innings.isSuperOver ? `Super Over ${Math.ceil((innings.inningsNumber - 2) / 2)}` : `Innings ${innings.inningsNumber}`}
                 </p>
                 <div
                   className="mt-0.5 flex items-baseline gap-1.5 font-mono font-bold tracking-tight"
@@ -1233,15 +1379,18 @@ export default function ScoringConsole() {
                       <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">Need</p>
                       <p className="mt-0.5 text-sm font-semibold">{innings.runsRemaining}</p>
                     </div>
-                    <div className="rounded-md border bg-muted/20 px-2 py-1.5">
-                      <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">RRR</p>
-                      <p className="mt-0.5 text-sm font-semibold">{innings.rrr}</p>
-                    </div>
+                    {!innings.isCompleted && (
+                      <div className="rounded-md border bg-muted/20 px-2 py-1.5">
+                        <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">RRR</p>
+                        <p className="mt-0.5 text-sm font-semibold">{innings.rrr}</p>
+                      </div>
+                    )}
                   </>
                 ) : null}
               </div>
             </div>
 
+            {!innings.isCompleted && !matchComplete && (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               <div className="min-w-0 rounded-md border bg-muted/20 p-2">
                 <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -1272,80 +1421,167 @@ export default function ScoringConsole() {
                 </p>
               </div>
             </div>
+            )}
 
             <div className="grid gap-4 border-t pt-3">
+              {!innings.isCompleted && !matchComplete && (
+              <>
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold">Record delivery</p>
-                  <p className="text-xs text-muted-foreground">Tap the runs scored on this ball.</p>
+                  <p className="text-xs text-muted-foreground">
+                    {!stateReady
+                      ? "Refreshing match state before scoring."
+                      : !isUuid(inningsId)
+                        ? "This innings is not server-backed. Reconnect to refresh match state."
+                        : "Tap the runs scored on this ball."}
+                  </p>
                 </div>
-                <Button variant="outline" size="sm" onClick={undo} disabled={submitting}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={undo}
+                  disabled={submitting || !stateReady || !isUuid(inningsId)}
+                >
                   <RotateCcw data-icon="inline-start" />
                   Undo
                 </Button>
               </div>
 
               {renderPrompt()}
-
-              {innings.isCompleted && (
-                <Alert className={matchComplete ? "border-primary/30 bg-primary/5" : "border-amber-500/30 bg-amber-500/5"}>
-                  <Trophy />
-                  <AlertTitle>{matchComplete ? "Match complete" : `Innings ${innings.inningsNumber} complete`}</AlertTitle>
-                  <AlertDescription className="grid gap-4">
-                    <div className="grid gap-2 text-sm">
-                      <p className="font-medium text-foreground">
-                        {displayState?.resultSummary ?? `${innings.battingClubName} ${innings.totalRuns}/${innings.wickets} in ${formatOvers(innings.legalBalls, ballsPerOver)} overs.`}
-                      </p>
-                      {!matchComplete && canStartNextInnings && displayState?.innings1 && (
-                        <p className="text-muted-foreground">
-                          Target for {displayState.innings1.bowlingClubName}: {displayState.innings1.totalRuns + 1} runs.
-                        </p>
-                      )}
-                      {matchComplete && matchSummary?.motm && (
-                        <div className="grid gap-1 rounded-md border bg-background/60 p-3">
-                          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Player of the match</p>
-                          <p className="font-semibold text-foreground">{matchSummary.motm.name}</p>
-                          <p className="text-muted-foreground">
-                            {matchSummary.motm.kind === "batter"
-                              ? `${matchSummary.motm.runs} (${matchSummary.motm.balls}) · SR ${formatStrikeRate(matchSummary.motm.runs, matchSummary.motm.balls)}`
-                              : `${matchSummary.motm.wickets}/${matchSummary.motm.runsConceded} · ${matchSummary.motm.overs} ov · Econ ${matchSummary.motm.economy}`}
-                          </p>
-                        </div>
-                      )}
-                      {matchComplete && (matchSummary?.topBatter || matchSummary?.topBowler) && (
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {matchSummary.topBatter && (
-                            <div className="rounded-md border bg-background/60 p-3">
-                              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Top batter</p>
-                              <p className="font-medium text-foreground">{matchSummary.topBatter.name}</p>
-                              <p className="text-muted-foreground">{matchSummary.topBatter.runs} ({matchSummary.topBatter.balls})</p>
-                            </div>
-                          )}
-                          {matchSummary.topBowler && (
-                            <div className="rounded-md border bg-background/60 p-3">
-                              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Top bowler</p>
-                              <p className="font-medium text-foreground">{matchSummary.topBowler.name}</p>
-                              <p className="text-muted-foreground">{matchSummary.topBowler.wickets}/{matchSummary.topBowler.runsConceded} ({matchSummary.topBowler.overs} ov)</p>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {canStartNextInnings && (
-                        <Button onClick={startNextInnings} disabled={submitting}>
-                          Start next innings
-                        </Button>
-                      )}
-                      <Button asChild variant={canStartNextInnings ? "outline" : "default"}>
-                        <Link href={`/matches/${matchId}`}>View match summary</Link>
-                      </Button>
-                    </div>
-                  </AlertDescription>
-                </Alert>
+              </>
               )}
 
-              {!innings.isCompleted && (
+              {(innings.isCompleted || matchComplete) && (
+                <Card className="overflow-hidden border-primary/30 bg-gradient-to-br from-primary/10 via-card to-card">
+                  <CardHeader className="flex-row items-start gap-3 space-y-0 p-4 sm:p-5">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+                      <Trophy aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <CardDescription className="text-xs font-semibold uppercase tracking-wider text-primary">
+                        {tieAwaitingSuperOver
+                          ? "Tie-break"
+                          : matchComplete
+                            ? "Final result"
+                            : superOverInningsBreak
+                              ? `Super Over ${Math.ceil((innings.inningsNumber - 2) / 2)} · Innings break`
+                            : innings.isSuperOver
+                              ? "Super Over complete"
+                              : `Innings ${innings.inningsNumber} complete`}
+                      </CardDescription>
+                      <CardTitle className="mt-1 text-lg leading-snug sm:text-xl">
+                        {tieAwaitingSuperOver
+                          ? nextNumber === 3
+                            ? "Match tied"
+                            : `Super Over ${superOverRound! - 1} tied`
+                          : superOverInningsBreak
+                            ? "First innings complete"
+                          : matchComplete
+                            ? "Match complete"
+                            : "Innings complete"}
+                      </CardTitle>
+                      <p className="mt-1 break-words text-sm font-medium text-foreground">
+                        {superOverInningsBreak
+                          ? `${innings.battingClubName} finished on ${innings.totalRuns}/${innings.wickets} in ${formatOvers(innings.legalBalls, ballsPerOver)} overs.`
+                          : displayState?.resultSummary ?? `${innings.battingClubName} ${innings.totalRuns}/${innings.wickets} in ${formatOvers(innings.legalBalls, ballsPerOver)} overs.`}
+                      </p>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="grid gap-3 px-4 pb-4 pt-0 sm:px-5 sm:pb-5">
+                    {tieAwaitingSuperOver && (
+                      <div className="rounded-lg border bg-background/70 p-3">
+                        <p className="text-sm font-semibold">
+                          {nextNumber === 3
+                            ? "A Super Over will decide the winner."
+                            : `Still level after Super Over ${superOverRound! - 1}.`}
+                        </p>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          {nextSuperOverBattingClubName ? `${nextSuperOverBattingClubName} will bat first. ` : ""}
+                          One over and two wickets per team.
+                          {superOverRound !== null && superOverRound > 1 && " Batting order alternates each round."}
+                        </p>
+                      </div>
+                    )}
+                    {superOverInningsBreak && nextSuperOverTarget !== null && (
+                      <div className="rounded-lg border bg-background/70 p-3">
+                        <p className="text-sm font-semibold">
+                          Target {nextSuperOverTarget} for {nextSuperOverBattingClubName ?? "the chasing team"}.
+                        </p>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          One over to chase; the innings ends when the target is reached or two wickets fall.
+                        </p>
+                      </div>
+                    )}
+                    {!matchComplete && !tieAwaitingSuperOver && !superOverInningsBreak && canStartNextInnings && displayState?.innings1 && (
+                      <p className="text-sm text-muted-foreground">
+                        {nextNumber === 2 ? (
+                          <>Target for {displayState.innings1.bowlingClubName}: {displayState.innings1.totalRuns + 1} runs.</>
+                        ) : (
+                          <>
+                            Super Overs use one over and two wickets per team.{" "}
+                            {nextNumber === 3 ? "The team that batted second in regulation bats first." : "The batting order alternates for each new Super Over."}
+                          </>
+                        )}
+                      </p>
+                    )}
+                    {matchComplete && matchSummary?.motm && (
+                      <div className="flex min-w-0 items-center gap-3 rounded-lg border bg-background/70 p-3">
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                          <Trophy aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Player of the match
+                          </p>
+                          <p className="truncate font-semibold text-foreground">{matchSummary.motm.name}</p>
+                        </div>
+                        <p className="shrink-0 text-right text-xs text-muted-foreground">
+                          {matchSummary.motm.kind === "batter"
+                            ? `${matchSummary.motm.runs} (${matchSummary.motm.balls}) · SR ${formatStrikeRate(matchSummary.motm.runs, matchSummary.motm.balls)}`
+                            : `${matchSummary.motm.wickets}/${matchSummary.motm.runsConceded} · ${matchSummary.motm.overs} ov`}
+                        </p>
+                      </div>
+                    )}
+                    {matchComplete && (matchSummary?.topBatter || matchSummary?.topBowler) && (
+                      <div className="grid grid-cols-2 gap-2 max-[359px]:grid-cols-1">
+                        {matchSummary.topBatter && (
+                          <div className="min-w-0 rounded-lg border bg-background/70 p-3">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Top batter</p>
+                            <p className="mt-1 break-words text-sm font-semibold text-foreground">{matchSummary.topBatter.name}</p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">{matchSummary.topBatter.runs} ({matchSummary.topBatter.balls})</p>
+                          </div>
+                        )}
+                        {matchSummary.topBowler && (
+                          <div className="min-w-0 rounded-lg border bg-background/70 p-3">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Top bowler</p>
+                            <p className="mt-1 break-words text-sm font-semibold text-foreground">{matchSummary.topBowler.name}</p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">{matchSummary.topBowler.wickets}/{matchSummary.topBowler.runsConceded} ({matchSummary.topBowler.overs} ov)</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </CardContent>
+                  <CardFooter className="flex-col gap-2 border-t bg-background/40 p-4 sm:flex-row sm:justify-end sm:p-5">
+                    {canStartNextInnings && (
+                      <Button className="w-full sm:w-auto" onClick={startNextInnings} disabled={submitting}>
+                        {nextNumber && nextNumber >= 3
+                          ? nextNumber % 2 === 0
+                            ? `Start Super Over ${Math.ceil((nextNumber - 2) / 2)} · Innings 2`
+                            : `Start Super Over ${Math.ceil((nextNumber - 2) / 2)}`
+                          : "Start next innings"}
+                      </Button>
+                    )}
+                    <Button className="w-full sm:w-auto" asChild variant={canStartNextInnings ? "outline" : "default"}>
+                      <Link href={`/matches/${matchId}`}>
+                        {tieAwaitingSuperOver ? "View full scorecard" : "View match summary"}
+                      </Link>
+                    </Button>
+                  </CardFooter>
+                </Card>
+              )}
+
+              {!innings.isCompleted && !matchComplete && (
               <>
               <div className="grid gap-2">
                 <p className="text-xs font-semibold text-muted-foreground sm:hidden">Runs</p>
@@ -1427,7 +1663,7 @@ export default function ScoringConsole() {
                   <AlertTitle>{pending} deliveries waiting to sync</AlertTitle>
                   <AlertDescription className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <span>Keep this screen open until all deliveries are synced.</span>
-                    <Button variant="outline" size="sm" onClick={sync} disabled={submitting || !online}>
+                    <Button variant="outline" size="sm" onClick={sync} disabled={submitting || !online || !stateReady || !isUuid(inningsId)}>
                       <RefreshCw data-icon="inline-start" />
                       Sync now
                     </Button>

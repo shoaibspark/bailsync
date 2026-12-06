@@ -29,16 +29,27 @@ function inningsSetupFrom(innings: InningsState): Parameters<typeof computeInnin
 function currentInningsOf(state: MatchState): InningsState | null {
   if (state.currentInningsNumber === 1) return state.innings1
   if (state.currentInningsNumber === 2) return state.innings2
-  if (state.currentInningsNumber === 3) return state.superOver1
-  return state.superOver2
+  return (
+    state.superOvers?.find((innings) => innings.inningsNumber === state.currentInningsNumber) ??
+    (state.currentInningsNumber === 3 ? state.superOver1 : state.superOver2)
+  )
 }
 
 function setCurrentInnings(state: MatchState, innings: InningsState): MatchState {
   const next = { ...state }
   if (state.currentInningsNumber === 1) next.innings1 = innings
   else if (state.currentInningsNumber === 2) next.innings2 = innings
-  else if (state.currentInningsNumber === 3) next.superOver1 = innings
-  else next.superOver2 = innings
+  else {
+    const superOvers = state.superOvers ?? [state.superOver1, state.superOver2].filter(
+      (item): item is InningsState => item !== null,
+    )
+    next.superOvers = [
+      ...superOvers.filter((item) => item.inningsNumber !== innings.inningsNumber),
+      innings,
+    ].sort((a, b) => a.inningsNumber - b.inningsNumber)
+    if (innings.inningsNumber === 3) next.superOver1 = innings
+    if (innings.inningsNumber === 4) next.superOver2 = innings
+  }
   return next
 }
 

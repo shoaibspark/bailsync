@@ -34,7 +34,7 @@ export function computeInningsState(
   inningsSetup: InningsSetup,
   rawEvents: BallEventInput[],
 ): InningsState {
-  const { oversPerInnings, maxOversPerBowler, ballsPerOver, wideRuns, noBallRuns, lastManStands } = matchConfig
+  const { ballsPerOver, wideRuns, noBallRuns, lastManStands } = matchConfig
   const {
     inningsNumber,
     inningsId = "",
@@ -47,6 +47,8 @@ export function computeInningsState(
     bowlingXI = [],
     isSuperOver = false,
   } = inningsSetup
+  const oversPerInnings = isSuperOver ? 1 : matchConfig.oversPerInnings
+  const maxOversPerBowler = isSuperOver ? 1 : matchConfig.maxOversPerBowler
 
   // Filter out soft-deleted events, sort by sequenceNumber (stable).
   const events = rawEvents
@@ -139,12 +141,13 @@ export function computeInningsState(
 
   function allOut(): boolean {
     if (playingXI.length === 0) return false
-    const needed = lastManStands ? playingXI.length : playingXI.length - 1
+    const availableBatters = isSuperOver ? Math.min(3, playingXI.length) : playingXI.length
+    const needed = lastManStands ? availableBatters : availableBatters - 1
     return wickets >= needed
   }
 
   function nextAvailableBatter(): string | null {
-    for (const pid of playingXI) {
+    for (const pid of isSuperOver ? playingXI.slice(0, 3) : playingXI) {
       if (pid === strikerId || pid === nonStrikerId) continue
       const stat = batterStats.get(pid)
       if (stat?.isOut) continue
@@ -631,7 +634,7 @@ export function computeMatchState(
   const orderedStates = [...inningsMap.entries()]
     .filter((entry): entry is [number, import("./types").InningsState] => entry[1] !== null)
     .sort(([a], [b]) => a - b)
-  const currentState = orderedStates.find(([, state]) => !state.isCompleted)?.[1] ?? orderedStates[0]?.[1] ?? null
+  const currentState = orderedStates.find(([, state]) => !state.isCompleted)?.[1] ?? orderedStates.at(-1)?.[1] ?? null
   const currentInningsNumber = currentState?.inningsNumber ?? 1
   const currentInningsId = currentState?.inningsId || null
 
@@ -639,6 +642,7 @@ export function computeMatchState(
   const innings2 = inningsMap.get(2) ?? null
   const superOver1 = inningsMap.get(3) ?? null
   const superOver2 = inningsMap.get(4) ?? null
+  const superOvers = orderedStates.filter(([number]) => number > 2).map(([, state]) => state)
 
   // Determine result
   let resultType: import("./types").MatchState["resultType"] = "none"
@@ -665,6 +669,34 @@ export function computeMatchState(
     }
   }
 
+  if (resultType === "tie") {
+    for (let index = 0; index + 1 < superOvers.length; index += 2) {
+      const first = superOvers[index]
+      const second = superOvers[index + 1]
+      if (!first.isCompleted || !second.isCompleted) break
+      if (first.totalRuns === second.totalRuns) continue
+
+      resultType = first.totalRuns > second.totalRuns ? "win_runs" : "win_wickets"
+      winnerClubId = first.totalRuns > second.totalRuns ? first.battingClubId : second.battingClubId
+      if (first.totalRuns > second.totalRuns) {
+        resultSummary = `${first.battingClubName || first.battingClubId} won the Super Over by ${first.totalRuns - second.totalRuns} runs`
+      } else {
+        const wicketsAvailable = Math.min(2, Math.max(0, second.playingXI.length - 1))
+        resultSummary = `${second.battingClubName || second.battingClubId} won the Super Over by ${Math.max(0, wicketsAvailable - second.wickets)} wickets`
+      }
+      break
+    }
+
+    if (resultType === "tie" && superOvers.length > 0) {
+      const completedPairs = Math.floor(superOvers.filter((innings) => innings.isCompleted).length / 2)
+      const activePair = Math.ceil(superOvers.length / 2)
+      resultSummary =
+        superOvers.length % 2 === 0 && superOvers.at(-1)?.isCompleted
+          ? `Super Over ${completedPairs} tied — another Super Over is required`
+          : `Super Over ${activePair} in progress`
+    }
+  }
+
   return {
     matchId,
     matchConfig,
@@ -675,6 +707,7 @@ export function computeMatchState(
     innings2,
     superOver1,
     superOver2,
+    superOvers,
     targetRuns: innings2?.targetRuns,
     resultType,
     resultSummary,

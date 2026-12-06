@@ -212,6 +212,7 @@ export interface ClubSummary {
 export interface MatchState {
   matchId: string
   matchConfig: MatchConfig
+  matchStatus?: "SCHEDULED" | "LIVE" | "INNINGS_BREAK" | "COMPLETED" | "ABANDONED"
   homeClub: ClubSummary | null
   awayClub: ClubSummary | null
   playerNames: Record<PlayerId, string>
@@ -219,6 +220,7 @@ export interface MatchState {
   innings2: InningsState | null
   superOver1: InningsState | null
   superOver2: InningsState | null
+  superOvers?: InningsState[]
   targetRuns?: number
   resultType: "none" | "win_runs" | "win_wickets" | "tie" | "no_result" | "abandoned"
   resultSummary: string | null

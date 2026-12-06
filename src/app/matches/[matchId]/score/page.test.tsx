@@ -77,7 +77,7 @@ function buildState(events: any[] = []) {
     [
       {
         inningsNumber: 1,
-        inningsId: "innings-1",
+        inningsId: "ac117458-42b8-45f0-ba45-8387362ce064",
         matchId,
         battingClubId,
         battingClubName: "Batting Club",
@@ -121,6 +121,7 @@ describe("ScoringConsole headless — all ball possibilities", () => {
     })
     mockApiJson.mockImplementation(async (input: any) => {
       const url = String(input)
+      if (url.includes(`/api/matches/${matchId}/state`)) return buildState()
       if (url.includes("/players/search")) {
         return batters.map((id, i) => ({ id, name: `Batter ${i + 1}`, clubId: battingClubId }))
       }
@@ -166,6 +167,27 @@ describe("ScoringConsole headless — all ball possibilities", () => {
   function alertWithText(text: string) {
     return screen.getAllByRole("alert").find((el) => el.textContent!.includes(text))!
   }
+
+  it("disables scoring when the streamed innings ID is not a server UUID", async () => {
+    cleanup()
+    const staleState = buildState()
+    staleState.currentInningsId = "ui-test-3"
+    if (staleState.innings1) staleState.innings1.inningsId = "ui-test-3"
+    mockUseMatchStream.mockReturnValue({
+      state: staleState,
+      acceptState: vi.fn(),
+      connected: true,
+      connecting: false,
+      reconnecting: false,
+      lastUpdated: Date.now(),
+    })
+    render(<ScoringConsole />)
+
+    expect(
+      await screen.findByText("This innings is not server-backed. Reconnect to refresh match state."),
+    ).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Record 0 runs" }).hasAttribute("disabled")).toBe(true)
+  })
 
   it("opens the innings then records every normal run type", async () => {
     await openInnings()

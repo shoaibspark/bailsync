@@ -355,6 +355,87 @@ describe("cricket engine", () => {
     expect(s.totalRuns).toBe(6)
   })
 
+  it("limits a Super Over to one over and two wickets", () => {
+    const legalOver = Array.from({ length: 6 }, (_, index) =>
+      event({ sequenceNumber: index + 1, overNumber: 1, ballInOver: index + 1 }),
+    )
+    const overState = computeInningsState(config, {
+      inningsNumber: 3,
+      battingClubId: "c1",
+      bowlingClubId: "c2",
+      playingXI,
+      isSuperOver: true,
+    }, legalOver)
+
+    expect(overState.isCompleted).toBe(true)
+    expect(overState.completionReason).toBe("overs_done")
+    expect(overState.overs).toBe("1.0")
+    expect(overState.bowlers[0].atMaxOvers).toBe(true)
+
+    const wicketState = computeInningsState(config, {
+      inningsNumber: 3,
+      battingClubId: "c1",
+      bowlingClubId: "c2",
+      playingXI,
+      isSuperOver: true,
+    }, [
+      event({ sequenceNumber: 1, isWicket: true, dismissedPlayerId: "s1", incomingBatterId: "s3" }),
+      event({
+        sequenceNumber: 2,
+        strikerId: "s2",
+        nonStrikerId: "s3",
+        isWicket: true,
+        dismissedPlayerId: "s2",
+        incomingBatterId: "s4",
+      }),
+    ])
+
+    expect(wicketState.isCompleted).toBe(true)
+    expect(wicketState.completionReason).toBe("all_out")
+    expect(wicketState.wickets).toBe(2)
+  })
+
+  it("supports repeated Super Overs with alternating batting order", () => {
+    const oneOver = (runs: number) =>
+      Array.from({ length: 6 }, (_, index) =>
+        event({
+          sequenceNumber: index + 1,
+          overNumber: 1,
+          ballInOver: index + 1,
+          runsScored: index === 0 ? runs : 0,
+        }),
+      )
+    const innings = (
+      inningsNumber: number,
+      battingClubId: string,
+      bowlingClubId: string,
+      targetRuns: number | undefined,
+      runs: number,
+    ) => ({
+      inningsNumber,
+      matchId: "m1",
+      battingClubId,
+      bowlingClubId,
+      targetRuns,
+      playingXI,
+      events: oneOver(runs),
+      isSuperOver: inningsNumber > 2,
+    })
+    const match = computeMatchState("m1", [
+      innings(1, "c1", "c2", undefined, 0),
+      innings(2, "c2", "c1", 1, 0),
+      innings(3, "c2", "c1", undefined, 0),
+      innings(4, "c1", "c2", 1, 0),
+      innings(5, "c1", "c2", undefined, 1),
+      innings(6, "c2", "c1", 2, 2),
+    ], { ...config, oversPerInnings: 1 })
+
+    expect(match.resultType).toBe("win_wickets")
+    expect(match.winnerClubId).toBe("c2")
+    expect(match.currentInningsNumber).toBe(6)
+    expect(match.superOvers).toHaveLength(4)
+  })
+
   it("match state combines innings and produces result", () => {
     const match = computeMatchState("m1", [
       {

@@ -98,6 +98,20 @@ afterAll(async () => {
 })
 
 describe("recording deliveries concurrently", () => {
+  it("rejects a non-UUID innings ID without attempting a database insert", async () => {
+    const invalidInningsId = "ui-test-3"
+    const response = await postBall(
+      fixture.matchId,
+      invalidInningsId,
+      delivery(invalidInningsId, `invalid-${suffix}`),
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      error: { code: "VALIDATION_ERROR" },
+    })
+  })
+
   it(
     "records every rapid delivery instead of rejecting one with a conflict",
     async () => {

@@ -40,10 +40,24 @@ type MatchDetails = {
 }
 
 function currentInnings(state: MatchState): InningsState | null {
+  const allInnings = [
+    state.innings1,
+    state.innings2,
+    ...(state.superOvers?.length ? state.superOvers : [state.superOver1, state.superOver2]),
+  ].filter((entry): entry is InningsState => entry !== null && entry !== undefined)
+  if (
+    state.matchStatus === "COMPLETED" ||
+    state.matchStatus === "ABANDONED" ||
+    (state.resultType !== "none" && state.resultType !== "tie")
+  ) {
+    return allInnings.at(-1) ?? null
+  }
   if (state.currentInningsNumber === 1) return state.innings1
   if (state.currentInningsNumber === 2) return state.innings2
-  if (state.currentInningsNumber === 3) return state.superOver1
-  return state.superOver2
+  return (
+    state.superOvers?.find((innings) => innings.inningsNumber === state.currentInningsNumber) ??
+    (state.currentInningsNumber === 3 ? state.superOver1 : state.superOver2)
+  )
 }
 
 function inningsSummary(innings: InningsState | null) {
@@ -318,7 +332,11 @@ export default function MatchPage() {
   }
 
   const recentBalls = innings?.oversTimeline.flatMap((over) => over.balls).slice(-30).reverse() ?? []
-  const allInnings = [state.innings1, state.innings2, state.superOver1, state.superOver2].filter(Boolean) as InningsState[]
+  const allInnings = [
+    state.innings1,
+    state.innings2,
+    ...(state.superOvers ?? [state.superOver1, state.superOver2]),
+  ].filter((entry): entry is InningsState => entry !== null)
   const allBatters = allInnings.flatMap((inn) => inn.batters.map((b) => ({ ...b, team: inn.battingClubName, inningsNumber: inn.inningsNumber })))
   const allBowlers = allInnings.flatMap((inn) => inn.bowlers.map((b) => ({ ...b, team: inn.bowlingClubName, inningsNumber: inn.inningsNumber })))
   const topBatter = [...allBatters].sort((a,b)=> (b.runs-a.runs)||(a.balls-b.balls)||((b.fours+b.sixes*2)-(a.fours+a.sixes*2)))[0]
@@ -326,16 +344,33 @@ export default function MatchPage() {
   const batterPoints = topBatter ? topBatter.runs + topBatter.fours + topBatter.sixes * 2 : -1
   const bowlerPoints = topBowler ? topBowler.wickets * 20 - topBowler.runsConceded / 10 : -1
   const playerOfMatch = bowlerPoints > batterPoints ? topBowler ? { kind: "bowler" as const, player: topBowler } : null : topBatter ? { kind: "batter" as const, player: topBatter } : null
-  const matchComplete = state.resultType !== "none"
+  const matchComplete =
+    state.matchStatus === "COMPLETED" ||
+    state.matchStatus === "ABANDONED" ||
+    (state.resultType !== "none" && state.resultType !== "tie")
+  const matchStatusLabel =
+    state.matchStatus === "ABANDONED"
+      ? "Abandoned"
+      : matchComplete
+        ? "Completed"
+        : state.matchStatus === "INNINGS_BREAK"
+        ? "Innings break"
+        : state.matchStatus === "SCHEDULED"
+          ? "Scheduled"
+          : connected
+            ? "Live"
+            : connecting || reconnecting || isLoading
+              ? "Connecting…"
+              : "Disconnected"
 
   return (
     <div className="mx-auto w-full max-w-7xl px-3 py-4 max-[374px]:px-2 sm:px-6 sm:py-8 lg:px-8">
       <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <div className="mb-2 flex flex-wrap items-center gap-2">
-            <Badge variant={connected ? "default" : "secondary"}>
-              {connected ? <Radio className="size-3 animate-pulse" /> : <Clock3 className="size-3" />}
-              {connected ? "Live" : connecting || reconnecting || isLoading ? "Connecting…" : "Disconnected"}
+            <Badge variant={matchComplete ? "default" : "secondary"}>
+              {matchComplete ? <Trophy className="size-3" /> : connected ? <Radio className="size-3 animate-pulse" /> : <Clock3 className="size-3" />}
+              {matchStatusLabel}
             </Badge>
             {state.resultSummary && <Badge variant="outline">{state.resultSummary}</Badge>}
           </div>
@@ -348,10 +383,19 @@ export default function MatchPage() {
           {state.resultSummary && (
             <p className="mt-2 text-sm font-medium text-foreground">{state.resultSummary}</p>
           )}
+          {state.resultType === "tie" && !matchComplete && (
+            <p className="mt-2 text-sm text-muted-foreground">
+              The match is tied. Continue to the scoring console to play a one-over Super Over with two wickets per team.
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button asChild variant="outline" size="sm" className="h-11 sm:h-8"><Link href={setupHref}><Settings2 />Setup</Link></Button>
-          <Button asChild size="sm" className="h-11 sm:h-8"><Link href={scoreHref}>Scoring console<ArrowRight /></Link></Button>
+          {!matchComplete && (
+            <>
+              <Button asChild variant="outline" size="sm" className="h-11 sm:h-8"><Link href={setupHref}><Settings2 />Setup</Link></Button>
+              <Button asChild size="sm" className="h-11 sm:h-8"><Link href={scoreHref}>{state.resultType === "tie" ? "Start Super Over" : "Scoring console"}<ArrowRight /></Link></Button>
+            </>
+          )}
           {sessionLoading ? (
             <Button variant="ghost" size="sm" className="h-11 sm:h-8" disabled aria-label="Manage">
               <Pencil className="opacity-0" />
@@ -471,13 +515,15 @@ export default function MatchPage() {
             </div>
           </section>
 
-          {(state.innings1 || state.innings2) && (
+          {allInnings.length > 0 && (
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              {[state.innings1, state.innings2].map((item, index) => item && (
+              {allInnings.map((item) => (
                 <Card key={item.inningsId} className={item.inningsNumber === innings.inningsNumber ? "border-primary/30" : ""}>
                   <CardContent className="flex items-center justify-between gap-4 p-4">
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Innings {index + 1} · {item.battingClubName}</p>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        {item.isSuperOver ? `Super Over ${Math.ceil((item.inningsNumber - 2) / 2)}` : `Innings ${item.inningsNumber}`} · {item.battingClubName}
+                      </p>
                       <p className="mt-1 font-mono text-lg font-bold">{inningsSummary(item)}</p>
                     </div>
                     {item.inningsNumber === innings.inningsNumber && <Badge>Current</Badge>}

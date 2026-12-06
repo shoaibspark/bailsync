@@ -1,6 +1,18 @@
 import { db } from "@/lib/db"
 import { computeMatchState, type InningsInput } from "@/lib/cricket-engine/reducer"
 import type { MatchState } from "@/lib/cricket-engine/types"
+import { matchPersistenceFields, matchStatusForState } from "@/lib/cricket-engine/match-lifecycle"
+
+export async function persistMatchOutcome(matchId: string, state: MatchState): Promise<MatchState> {
+  if (state.matchStatus === "ABANDONED") return state
+
+  const persistedFields = matchPersistenceFields(state)
+  await db.match.update({
+    where: { id: matchId },
+    data: persistedFields,
+  })
+  return { ...state, matchStatus: persistedFields.status }
+}
 
 export async function getMatchStateSnapshot(matchId: string): Promise<MatchState | null> {
   const match = await db.match.findUnique({
@@ -109,12 +121,12 @@ export async function getMatchStateSnapshot(matchId: string): Promise<MatchState
       playerNames,
     },
   )
+  state.matchStatus = match.status === "ABANDONED" ? "ABANDONED" : matchStatusForState(state)
 
   for (const innings of [
     state.innings1,
     state.innings2,
-    state.superOver1,
-    state.superOver2,
+    ...(state.superOvers ?? [state.superOver1, state.superOver2]),
   ]) {
     if (!innings) continue
     innings.batters = innings.batters.map((batter) => ({

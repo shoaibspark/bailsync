@@ -2,9 +2,9 @@ import { NextRequest } from "next/server"
 import { z } from "zod"
 import { db } from "@/lib/db"
 import { sseHub } from "@/lib/realtime/sse-hub"
-import { computeInningsState } from "@/lib/cricket-engine/reducer"
 import { encodeBody } from "@/lib/wire-codec"
 import { requireAuth, requireScorer, errorResponse } from "@/lib/api"
+import { getMatchStateSnapshot, persistMatchOutcome } from "@/lib/cricket-engine/match-state"
 
 const editSchema = z.object({
   runsScored: z.number().int().min(0).optional(),
@@ -25,7 +25,7 @@ export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ matchId: string; ballId: string }> },
 ) {
-  const { ballId } = await params
+  const { matchId, ballId } = await params
   const session = await requireAuth(req)
   requireScorer(session)
 
@@ -37,8 +37,11 @@ export async function PATCH(
   }
 
   try {
-    const existing = await db.ballEvent.findUnique({ where: { id: ballId } })
-    if (!existing) {
+    const existing = await db.ballEvent.findUnique({
+      where: { id: ballId },
+      include: { innings: { select: { matchId: true } } },
+    })
+    if (!existing || existing.innings.matchId !== matchId) {
       return errorResponse(404, "Ball not found", "NOT_FOUND")
     }
 
@@ -57,47 +60,10 @@ export async function PATCH(
       },
     })
 
-    // recompute innings state
-    const innings = await db.innings.findUnique({
-      where: { id: existing.inningsId },
-      include: { ballEvents: { where: { deletedAt: null }, orderBy: { sequenceNumber: "asc" } } },
-    })
-    if (innings) {
-      const match = await db.match.findUnique({ where: { id: innings.matchId } })
-      const config = {
-        oversPerInnings: match?.oversPerInnings ?? 20,
-        maxOversPerBowler: match?.maxOversPerBowler ?? 4,
-        ballsPerOver: 6,
-        wideRuns: 1,
-        noBallRuns: 1,
-        lastManStands: false,
-      }
-      const state = computeInningsState(
-        config,
-        {
-          inningsNumber: innings.inningsNumber,
-          battingClubId: innings.battingClubId,
-          bowlingClubId: innings.bowlingClubId,
-          targetRuns: innings.targetRuns ?? undefined,
-          playingXI: [],
-        },
-        innings.ballEvents.map((e: any) => ({
-          sequenceNumber: e.sequenceNumber,
-          strikerId: e.strikerId,
-          nonStrikerId: e.nonStrikerId,
-          bowlerId: e.bowlerId,
-          runsScored: e.runsScored,
-          extraType: e.extraType,
-          extraRuns: e.extraRuns,
-          isWicket: e.isWicket,
-          wicketType: e.wicketType,
-          dismissedPlayerId: e.dismissedPlayerId,
-          fielderId: e.fielderId,
-          incomingBatterId: e.incomingBatterId,
-          deletedAt: e.deletedAt,
-        })),
-      )
-      sseHub.publish(innings.matchId, state)
+    const snapshot = await getMatchStateSnapshot(matchId)
+    if (snapshot) {
+      const state = await persistMatchOutcome(matchId, snapshot)
+      sseHub.publish(matchId, state)
     }
 
     const enc = encodeBody({ ok: true, ball: updated })

@@ -79,10 +79,12 @@ export async function GET(
         winnerClubId: state.winnerClubId,
         oversPerInnings: m.oversPerInnings,
         innings: inningsList.map((inn: any) => {
-          const st = state.innings1?.inningsNumber === inn.inningsNumber ? state.innings1 :
-            state.innings2?.inningsNumber === inn.inningsNumber ? state.innings2 :
-            state.superOver1?.inningsNumber === inn.inningsNumber ? state.superOver1 :
-            state.superOver2
+          const st =
+            inn.inningsNumber === 1
+              ? state.innings1
+              : inn.inningsNumber === 2
+                ? state.innings2
+                : state.superOvers?.find((item) => item.inningsNumber === inn.inningsNumber)
           return {
             battingClubId: inn.battingClubId,
             bowlingClubId: inn.bowlingClubId,

@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server"
 import { db } from "@/lib/db"
 import { sseHub } from "@/lib/realtime/sse-hub"
-import { getMatchStateSnapshot } from "@/lib/cricket-engine/match-state"
+import { getMatchStateSnapshot, persistMatchOutcome } from "@/lib/cricket-engine/match-state"
 import { requireAuth, requireScorer, json, errorResponse } from "@/lib/api"
 
 export const runtime = "nodejs"
@@ -32,8 +32,11 @@ export async function DELETE(
       data: { deletedAt: new Date() },
     })
 
-    const state = await getMatchStateSnapshot(matchId)
-    if (state) sseHub.publish(matchId, state)
+    const snapshot = await getMatchStateSnapshot(matchId)
+    if (snapshot) {
+      const state = await persistMatchOutcome(matchId, snapshot)
+      sseHub.publish(matchId, state)
+    }
 
     return json({ ok: true, undone: last.id })
   } catch (e: any) {
