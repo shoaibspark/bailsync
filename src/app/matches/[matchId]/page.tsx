@@ -318,6 +318,15 @@ export default function MatchPage() {
   }
 
   const recentBalls = innings?.oversTimeline.flatMap((over) => over.balls).slice(-30).reverse() ?? []
+  const allInnings = [state.innings1, state.innings2, state.superOver1, state.superOver2].filter(Boolean) as InningsState[]
+  const allBatters = allInnings.flatMap((inn) => inn.batters.map((b) => ({ ...b, team: inn.battingClubName, inningsNumber: inn.inningsNumber })))
+  const allBowlers = allInnings.flatMap((inn) => inn.bowlers.map((b) => ({ ...b, team: inn.bowlingClubName, inningsNumber: inn.inningsNumber })))
+  const topBatter = [...allBatters].sort((a,b)=> (b.runs-a.runs)||(a.balls-b.balls)||((b.fours+b.sixes*2)-(a.fours+a.sixes*2)))[0]
+  const topBowler = [...allBowlers].sort((a,b)=> (b.wickets-a.wickets)||(a.runsConceded-b.runsConceded)||(a.ballsBowled-b.ballsBowled))[0]
+  const batterPoints = topBatter ? topBatter.runs + topBatter.fours + topBatter.sixes * 2 : -1
+  const bowlerPoints = topBowler ? topBowler.wickets * 20 - topBowler.runsConceded / 10 : -1
+  const playerOfMatch = bowlerPoints > batterPoints ? topBowler ? { kind: "bowler" as const, player: topBowler } : null : topBatter ? { kind: "batter" as const, player: topBatter } : null
+  const matchComplete = state.resultType !== "none"
 
   return (
     <div className="mx-auto w-full max-w-7xl px-3 py-4 max-[374px]:px-2 sm:px-6 sm:py-8 lg:px-8">
@@ -336,6 +345,9 @@ export default function MatchPage() {
           <p className="mt-2 text-sm text-muted-foreground">
             {state.matchConfig.oversPerInnings}-over match · {state.matchConfig.maxOversPerBowler} overs per bowler
           </p>
+          {state.resultSummary && (
+            <p className="mt-2 text-sm font-medium text-foreground">{state.resultSummary}</p>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline" size="sm" className="h-11 sm:h-8"><Link href={setupHref}><Settings2 />Setup</Link></Button>

@@ -6,6 +6,7 @@ import type { MatchState } from "@/lib/cricket-engine/types"
 
 export type UseMatchStreamResult = {
   state: MatchState | null
+  acceptState: (state: MatchState) => void
   connected: boolean
   connecting: boolean
   lastUpdated: number | null
@@ -24,6 +25,11 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
   const reconnectAttempt = useRef(0)
   const connectRef = useRef<(() => void) | null>(null)
 
+  const acceptState = useCallback((nextState: MatchState) => {
+    setState(nextState)
+    setLastUpdated(Date.now())
+  }, [])
+
   const connect = useCallback(() => {
     setConnecting(true)
     setConnected(false)
@@ -36,8 +42,7 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
       try {
         const frame = decodeSseFrame(`data: ${event.data}\n\n`)
         if (frame.data) {
-          setState(frame.data as MatchState)
-          setLastUpdated(Date.now())
+          acceptState(frame.data as MatchState)
         }
       } catch {}
     }
@@ -64,7 +69,7 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
         connectRef.current?.()
       }, delay)
     }
-  }, [matchId])
+  }, [acceptState, matchId])
 
   useEffect(() => {
     connectRef.current = connect
@@ -82,5 +87,5 @@ export function useMatchStream(matchId: string): UseMatchStreamResult {
     }
   }, [connect])
 
-  return { state, connected, connecting, lastUpdated, reconnecting }
+  return { state, acceptState, connected, connecting, lastUpdated, reconnecting }
 }

@@ -106,6 +106,7 @@ describe("ScoringConsole headless — all ball possibilities", () => {
     cleanup()
     mockUseMatchStream.mockReturnValue({
       state: buildState(),
+      acceptState: vi.fn(),
       connected: true,
       connecting: false,
       reconnecting: false,
