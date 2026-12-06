@@ -365,7 +365,10 @@ export default function ScoringConsole() {
   )
 
   const ballsPerOver = displayState?.matchConfig.ballsPerOver || 6
-  const pendingSequences = useMemo(() => new Set(adds.map((event) => event.sequenceNumber)), [adds])
+  const pendingSequences = useMemo(
+    () => new Set(adds.filter((event) => event.inningsId === inningsId).map((event) => event.sequenceNumber)),
+    [adds, inningsId],
+  )
 
   const latestOverBalls = useMemo(() => {
     if (!innings || innings.events.length === 0) return []
@@ -481,33 +484,41 @@ export default function ScoringConsole() {
 
   useEffect(() => {
     const serverSeq = selectedInnings(serverState ?? stream.state ?? cachedState)?.lastSequenceNumber ?? 0
-    const localSeq = adds.reduce((max, event) => Math.max(max, event.sequenceNumber), 0)
+    const localSeq = adds
+      .filter((event) => event.inningsId === inningsId)
+      .reduce((max, event) => Math.max(max, event.sequenceNumber), 0)
     nextSequenceRef.current = Math.max(serverSeq, localSeq) + 1
-  }, [serverState, stream.state, cachedState, adds])
+  }, [serverState, stream.state, cachedState, adds, inningsId])
 
   // SSE is the source of truth: once a locally optimistic delivery appears in
   // the streamed state, drop the optimistic copy.
   useEffect(() => {
-    const streamed = selectedInnings(stream.state)
-    if (!streamed) return
-    const sequences = new Set(streamed.events.map((event) => event.sequenceNumber))
-    const clientEventIds = new Set(
-      streamed.events.map((event) => event.clientEventId).filter((id): id is string => Boolean(id)),
-    )
+    if (!stream.state) return
+    const streamedInnings = [
+      stream.state.innings1,
+      stream.state.innings2,
+      ...(stream.state.superOvers?.length
+        ? stream.state.superOvers
+        : [stream.state.superOver1, stream.state.superOver2]),
+    ].filter((entry): entry is InningsState => entry !== null && entry !== undefined)
+    const eventsByInningsId = new Map(streamedInnings.map((entry) => [entry.inningsId, entry.events]))
+    const currentEvents = streamedInnings.find((entry) => entry.inningsId === inningsId)?.events ?? []
     setAdds((prev) =>
       prev.filter((event) => {
         // Another scorer can commit a different event with the same client
         // sequence, so an id-bearing optimistic event is removed only by id.
-        if (event.clientEventId) return !clientEventIds.has(event.clientEventId)
-        return !sequences.has(event.sequenceNumber)
+        const events = eventsByInningsId.get(event.inningsId)
+        if (!events) return true
+        if (event.clientEventId) return !events.some((item) => item.clientEventId === event.clientEventId)
+        return !events.some((item) => item.sequenceNumber === event.sequenceNumber)
       }),
     )
     setDeletes((prev) => {
       const next = new Set(prev)
-      for (const sequence of sequences) next.delete(sequence)
+      for (const event of currentEvents) next.delete(event.sequenceNumber)
       return next
     })
-  }, [stream.state])
+  }, [stream.state, inningsId])
 
   useEffect(() => {
     if (!battingClubId || !bowlingClubId || !battingKey || !bowlingKey) return
@@ -534,6 +545,7 @@ export default function ScoringConsole() {
 
   useEffect(() => {
     setOpeningSelection(null)
+    setDeletes(new Set())
   }, [inningsKey])
 
   useEffect(() => {
@@ -689,8 +701,9 @@ export default function ScoringConsole() {
     setSubmitting(true)
     let deletedSequence: number | undefined
     try {
-      if (adds.length > 0) {
-        const last = adds[adds.length - 1]
+      const currentAdds = adds.filter((event) => event.inningsId === inningsId)
+      if (currentAdds.length > 0) {
+        const last = currentAdds[currentAdds.length - 1]
         setAdds((prev) => prev.filter((event) => event.clientEventId !== last.clientEventId))
         if (pendingWicket?.clientEventId === last.clientEventId) setPendingWicket(null)
         setAnnouncement("Delivery removed")

@@ -11,6 +11,8 @@ import type {
 } from "./types"
 import { computeInningsState } from "./reducer"
 
+type OptimisticDelivery = BallEventInput & { inningsId: string }
+
 function inningsSetupFrom(innings: InningsState): Parameters<typeof computeInningsState>[1] {
   return {
     inningsNumber: innings.inningsNumber,
@@ -60,7 +62,7 @@ function setCurrentInnings(state: MatchState, innings: InningsState): MatchState
  */
 export function computeDisplayState(
   state: MatchState,
-  options: { adds?: BallEventInput[]; deletes?: Set<number>; matchConfig?: MatchConfig },
+  options: { adds?: OptimisticDelivery[]; deletes?: Set<number>; matchConfig?: MatchConfig },
 ): MatchState {
   const innings = currentInningsOf(state)
   if (!innings) return state
@@ -77,6 +79,7 @@ export function computeDisplayState(
     innings.events.map((event) => event.clientEventId).filter((id): id is string => Boolean(id)),
   )
   const pendingAdds = adds.filter((event) => {
+    if (event.inningsId !== innings.inningsId) return false
     if (deletes.has(event.sequenceNumber)) return false
     // A clientEventId is the only reliable identity when several scorers are
     // online: another scorer's committed event can share our client sequence.
